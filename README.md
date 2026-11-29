@@ -69,3 +69,14 @@ composer check
 ```bash
 sh tests/Integration/run.sh
 ```
+
+## Release
+
+`plugin.json` on main says `0.0.0-nightly`. Tag the commit on main and push the tag:
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+The release workflow runs the checks, creates `release/v1.2.3` with the version set, builds the zip and `update.json`, and opens a draft release. A tag with a suffix, such as `v1.2.3-rc.1`, becomes a prerelease. Panels only offer the update after the draft is published, and never offer a prerelease.
