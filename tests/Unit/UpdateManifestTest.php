@@ -27,3 +27,11 @@ it('only tells the release that replaced the tables to uninstall', function () {
         ->and(UpdateManifest::releaseNotes('0.4.1'))->not->toContain('Uninstall')
         ->and(UpdateManifest::releaseNotes('1.0.0'))->not->toContain('Uninstall');
 });
+
+it('sets the version from the tag on the release branch', function () {
+    $workflow = (string) file_get_contents(dirname(__DIR__, 2).'/.github/workflows/release.yml');
+
+    expect($workflow)->toContain('"version": "0.0.0-nightly"')
+        ->and($workflow)->toContain('release/$TAG')
+        ->and($workflow)->toContain('--draft');
+});
