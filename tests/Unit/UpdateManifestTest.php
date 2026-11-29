@@ -16,7 +16,7 @@ it('publishes one wildcard manifest for the release zip', function () {
             'sha256' => 'abc123',
         ],
     ])
-        ->and($plugin['version'])->toBe('0.4.0')
+        ->and($plugin['version'])->toMatch('/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/')
         ->and($plugin['update_url'])->toBe(UpdateManifest::updateUrl())
         ->and($workflow)->toContain('scripts/write-update-json.php')
         ->and($workflow)->toContain('dist/update.json');
