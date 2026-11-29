@@ -16,7 +16,7 @@ it('publishes one wildcard manifest for the release zip', function () {
             'sha256' => 'abc123',
         ],
     ])
-        ->and($plugin['version'])->toBe('0.4.0')
+        ->and($plugin['version'])->toMatch('/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/')
         ->and($plugin['update_url'])->toBe(UpdateManifest::updateUrl())
         ->and($workflow)->toContain('scripts/write-update-json.php')
         ->and($workflow)->toContain('dist/update.json');
@@ -26,4 +26,12 @@ it('only tells the release that replaced the tables to uninstall', function () {
     expect(UpdateManifest::releaseNotes('0.4.0'))->toContain('Uninstall')
         ->and(UpdateManifest::releaseNotes('0.4.1'))->not->toContain('Uninstall')
         ->and(UpdateManifest::releaseNotes('1.0.0'))->not->toContain('Uninstall');
+});
+
+it('sets the version from the tag on the release branch', function () {
+    $workflow = (string) file_get_contents(dirname(__DIR__, 2).'/.github/workflows/release.yml');
+
+    expect($workflow)->toContain('"version": "0.0.0-nightly"')
+        ->and($workflow)->toContain('release/$TAG')
+        ->and($workflow)->toContain('--draft');
 });
