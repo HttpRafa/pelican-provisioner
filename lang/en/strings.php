@@ -131,5 +131,6 @@ return [
         'invalid_allowlist' => 'Choose eggs and nodes from the list.',
         'usage_heading' => 'Currently used',
         'usage' => ':cpu% CPU, :memory:suffix memory, :disk:suffix disk, :servers servers. Usage is counted from the servers they own, including servers you created for them.',
+        'usage_unlimited' => 'A server without a limit uses up this quota: :resources.',
     ],
 ];

@@ -538,6 +538,17 @@ ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 
 $dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
     ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());
 check('the quota dialog shows a server limit of 0 as no limit', str_contains($dialog->toHtml(), 'No limit'), true);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['disk' => 0]);
+as_user('alice');
+$unlimited = create_server('unlimited', $allowedEgg);
+Server::query()->whereKey($unlimited->id)->update(['cpu' => 0, 'disk' => 0]);
+as_user('admin');
+$usageText = fn (): string => Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->call('loadTable')
+    ->mountTableAction('edit', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->html();
+check('the quota dialog says that a server without a limit uses up a finite quota', str_contains($usageText(), 'A server without a limit uses up this quota: CPU.'), true);
+Server::query()->whereKey($unlimited->id)->update(['cpu' => 10]);
+app()->forgetScopedInstances();
+check('and says nothing when only an unlimited quota is affected', str_contains($usageText(), 'A server without a limit'), false);
 
 section('Quota history for the owner');
 

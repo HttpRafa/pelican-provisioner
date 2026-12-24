@@ -202,13 +202,20 @@ class ResourceQuotaResource extends Resource
                                 $usage = app(UsageQuery::class)->forOwner((int) $record->user_id);
                                 $suffix = self::suffix();
 
-                                return trans('pelican-provisioner::strings.admin.usage', [
+                                $text = trans('pelican-provisioner::strings.admin.usage', [
                                     'cpu' => $usage->cpu,
                                     'memory' => $usage->memory,
                                     'disk' => $usage->disk,
                                     'suffix' => $suffix,
                                     'servers' => $usage->servers,
                                 ]);
+                                $usedUp = array_keys(array_filter([
+                                    trans('pelican-provisioner::strings.cpu') => $record->cpu > 0 && $usage->unlimitedCpuServers > 0,
+                                    trans('pelican-provisioner::strings.memory') => $record->memory > 0 && $usage->unlimitedMemoryServers > 0,
+                                    trans('pelican-provisioner::strings.disk') => $record->disk > 0 && $usage->unlimitedDiskServers > 0,
+                                ]));
+
+                                return $usedUp === [] ? $text : $text.' '.trans('pelican-provisioner::strings.admin.usage_unlimited', ['resources' => implode(', ', $usedUp)]);
                             })
                             ->columnSpanFull(),
                     ]),
