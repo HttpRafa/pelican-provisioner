@@ -124,7 +124,8 @@ class ResourceQuotaRelationManager extends RelationManager
                 ->integer()
                 ->minValue(0)
                 ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
-                ->rules([ResourceQuotaResource::amountRule()]),
+                ->rules([ResourceQuotaResource::amountRule()])
+                ->formatStateUsing(ResourceQuotaResource::serverLimitState()),
             ...ResourceQuotaResource::allowlistFields(),
         ]);
     }
