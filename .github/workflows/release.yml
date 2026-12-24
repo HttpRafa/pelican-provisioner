@@ -56,9 +56,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # A rerun, or a branch prepared by hand, is reused when it already carries this version.
+          # A rerun, or a branch prepared by hand, is reused when it contains the tagged commit and carries this version.
           if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            # Fetches the branch back to the tagged commit, or its whole history if it does not contain that commit.
             git fetch --no-tags origin "$branch"
+            if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              echo "::error::$branch already exists but does not contain $(git rev-parse --short HEAD), the commit $TAG points to. Delete $branch and rerun this workflow, or move the tag to a commit on that branch."
+              exit 1
+            fi
             git switch -c "$branch" FETCH_HEAD
             if [ "$(jq -r .version plugin.json)" != "$VERSION" ]; then
               echo "::error::$branch already exists with version $(jq -r .version plugin.json). Delete it or tag another version."
