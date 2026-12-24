@@ -18,7 +18,9 @@ use App\Models\User;
 use App\Services\Users\UserCreationService;
 use Dotenv\Dotenv;
 use Filament\Facades\Filament;
+use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -544,11 +546,12 @@ $unlimited = create_server('unlimited', $allowedEgg);
 Server::query()->whereKey($unlimited->id)->update(['cpu' => 0, 'disk' => 0]);
 as_user('admin');
 $usageText = fn (): string => Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->call('loadTable')
-    ->mountTableAction('edit', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->html();
+    ->mountTableAction('edit', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->getMountedActionModalHtml();
 check('the quota dialog says that a server without a limit uses up a finite quota', str_contains($usageText(), 'A server without a limit uses up this quota: CPU.'), true);
 Server::query()->whereKey($unlimited->id)->update(['cpu' => 10]);
 app()->forgetScopedInstances();
-check('and says nothing when only an unlimited quota is affected', str_contains($usageText(), 'A server without a limit'), false);
+$text = $usageText();
+check('and says nothing when only an unlimited quota is affected', [str_contains($text, '10% CPU'), str_contains($text, 'A server without a limit')], [true, false]);
 
 section('Quota history for the owner');
 
@@ -599,7 +602,7 @@ check('and who did it', $resized?->actor_id, $alice->id);
 check('a create records the egg', $latest('server:provisioner.create')?->properties?->get('egg_id'), $allowedEgg);
 $panelRequest = request();
 as_user('alice');
-$response = app(\Illuminate\Contracts\Http\Kernel::class)->handle(\Illuminate\Http\Request::create("/api/client/servers/{$server->uuid}/activity", server: ['HTTP_ACCEPT' => 'application/json']));
+$response = app(Kernel::class)->handle(Request::create("/api/client/servers/{$server->uuid}/activity", server: ['HTTP_ACCEPT' => 'application/json']));
 app()->instance('request', $panelRequest);
 $apiEntry = collect(json_decode((string) $response->getContent(), true)['data'] ?? [])->firstWhere('attributes.event', 'server:provisioner.resources');
 check('the client API returns the sizes as plain numbers', [$response->getStatusCode(), $apiEntry['attributes']['properties']['new_cpu'] ?? null, $apiEntry['attributes']['properties']['new_memory'] ?? null], [200, '20', '128']);
