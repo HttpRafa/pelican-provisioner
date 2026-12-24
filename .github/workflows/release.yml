@@ -106,7 +106,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)"; then
+            if [ "$draft" != "true" ]; then
+              echo "::error::$TAG is already published, so its files stay as they are. Release changes under a new version."
+              exit 1
+            fi
             gh release upload "$TAG" dist/*.zip dist/update.json --clobber
             exit 0
           fi
