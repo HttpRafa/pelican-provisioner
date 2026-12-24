@@ -81,6 +81,27 @@ final class QuotaHistory
         return $limits($before) !== $limits($after);
     }
 
+    /**
+     * The parts of an access rule that decide something. A list without a mode, a list under "all eggs", and the "all eggs" switch under another mode do nothing, and neither does the order of a list.
+     *
+     * @param  list<int>  $ids
+     * @return list<mixed>
+     */
+    public static function effectiveAccess(?AccessMode $mode, array $ids, bool $everyEgg): array
+    {
+        if ($mode === null) {
+            return ['inherit'];
+        }
+
+        if ($mode === AccessMode::Overwrite && $everyEgg) {
+            return ['all_eggs'];
+        }
+
+        sort($ids);
+
+        return [$mode->value, $ids];
+    }
+
     /** An access rule as it is stored, for example "additive (2)". */
     public static function rule(?AccessMode $mode, int $count, bool $everyEgg): string
     {

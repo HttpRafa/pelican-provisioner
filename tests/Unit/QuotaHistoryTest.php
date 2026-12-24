@@ -120,6 +120,25 @@ it('sees no limits change between a server limit of null and 0', function () {
         ->and(QuotaHistory::limitsDiffer(null, $quota(0, null)))->toBeTrue();
 });
 
+it('sees an access change only in what is in effect', function (array $before, array $after, bool $changed) {
+    expect(QuotaHistory::effectiveAccess(...$before) !== QuotaHistory::effectiveAccess(...$after))->toBe($changed);
+})->with([
+    'leftover list without a mode' => [[null, [1], false], [null, [], false], false],
+    'leftover switch without a mode' => [[null, [], true], [null, [], false], false],
+    'switch under add' => [[AccessMode::Additive, [1], true], [AccessMode::Additive, [1], false], false],
+    'switch under remove' => [[AccessMode::Negative, [1], false], [AccessMode::Negative, [1], true], false],
+    'list under all eggs' => [[AccessMode::Overwrite, [1], true], [AccessMode::Overwrite, [], true], false],
+    'order of a list' => [[AccessMode::Additive, [2, 1], false], [AccessMode::Additive, [1, 2], false], false],
+    'another egg, same count' => [[AccessMode::Additive, [1], false], [AccessMode::Additive, [2], false], true],
+    'list under remove' => [[AccessMode::Negative, [1], false], [AccessMode::Negative, [1, 2], false], true],
+    'list under replace' => [[AccessMode::Overwrite, [1], false], [AccessMode::Overwrite, [], false], true],
+    'switch under replace' => [[AccessMode::Overwrite, [1], false], [AccessMode::Overwrite, [1], true], true],
+    'mode set with an empty list' => [[null, [], false], [AccessMode::Additive, [], false], true],
+    'mode removed, list kept' => [[AccessMode::Negative, [1], false], [null, [1], false], true],
+    'add to remove' => [[AccessMode::Additive, [1], false], [AccessMode::Negative, [1], false], true],
+    'all eggs to add' => [[AccessMode::Overwrite, [1], true], [AccessMode::Additive, [1], true], true],
+]);
+
 it('stores access rules without a language', function () {
     expect(QuotaHistory::rule(null, 3, true))->toBe('inherit')
         ->and(QuotaHistory::rule(AccessMode::Overwrite, 0, true))->toBe('all_eggs')

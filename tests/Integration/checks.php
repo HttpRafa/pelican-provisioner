@@ -623,6 +623,25 @@ check('the access entry names the actor and the new egg rule', [$accessEntry?->p
 check('and its label is translated', str_contains((string) $accessEntry?->getLabel(), 'changed which eggs and nodes'), true);
 $aliceQuota->forceFill(['cpu' => 300])->save();
 check('a limits change writes only a limits entry', [$history('user:provisioner.quota') - $limitsBefore, $history('user:provisioner.quota_access') - $accessBefore], [1, 1]);
+$accessEntries = function (array $before, array $after) use ($aliceQuota, $history): int {
+    $none = ['egg_mode' => null, 'node_mode' => null, 'allow_all_eggs' => false, 'allowed_egg_ids' => null, 'allowed_node_ids' => null];
+    $aliceQuota->forceFill([...$none, ...$before])->save();
+    $count = $history('user:provisioner.quota_access');
+    $aliceQuota->forceFill([...$none, ...$after])->save();
+
+    return $history('user:provisioner.quota_access') - $count;
+};
+check('clearing a leftover list or switch without effect writes no access entry', [
+    $accessEntries(['allowed_node_ids' => [1]], []),
+    $accessEntries(['allowed_egg_ids' => [1], 'allow_all_eggs' => true], []),
+    $accessEntries(['egg_mode' => 'overwrite', 'allow_all_eggs' => true, 'allowed_egg_ids' => [1]], ['egg_mode' => 'overwrite', 'allow_all_eggs' => true]),
+], [0, 0, 0]);
+check('a changed mode, list or switch in effect always writes one', [
+    $accessEntries([], ['node_mode' => 'additive']),
+    $accessEntries(['node_mode' => 'negative', 'allowed_node_ids' => [1]], ['node_mode' => 'negative', 'allowed_node_ids' => [2]]),
+    $accessEntries(['egg_mode' => 'overwrite', 'allowed_egg_ids' => [1]], ['egg_mode' => 'overwrite', 'allowed_egg_ids' => [1], 'allow_all_eggs' => true]),
+    $accessEntries(['node_mode' => 'overwrite', 'allowed_node_ids' => [1]], ['allowed_node_ids' => [1]]),
+], [1, 1, 1, 1]);
 $aliceQuota->forceFill(['server_limit' => null])->save();
 $limitsBefore = $history('user:provisioner.quota');
 $aliceQuota->forceFill(['server_limit' => 0])->save();

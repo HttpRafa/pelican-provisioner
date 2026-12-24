@@ -38,7 +38,7 @@ class RecordQuotaHistory
             $this->writeLimits($quota, $before, $after, QuotaHistory::EVENT);
         }
 
-        if ($quota->wasChanged(QuotaHistory::ACCESS_FIELDS)) {
+        if ($quota->wasChanged(QuotaHistory::ACCESS_FIELDS) && $this->access($quota, true) !== $this->access($quota, false)) {
             $this->writeAccess($quota);
         }
     }
@@ -69,6 +69,17 @@ class RecordQuotaHistory
             QuotaHistory::ACCESS_EVENT,
             fn (?string $actor): array => QuotaHistory::access($actor, $eggs, $nodes),
         );
+    }
+
+    /** @return array<string, list<mixed>> */
+    private function access(ResourceQuota $quota, bool $original): array
+    {
+        $value = fn (string $field): mixed => $original ? $quota->getOriginal($field) : $quota->getAttribute($field);
+
+        return [
+            'eggs' => QuotaHistory::effectiveAccess(AccessMode::parse($value('egg_mode')), QuotaAllowlist::ids($value('allowed_egg_ids')), (bool) $value('allow_all_eggs')),
+            'nodes' => QuotaHistory::effectiveAccess(AccessMode::parse($value('node_mode')), QuotaAllowlist::ids($value('allowed_node_ids')), false),
+        ];
     }
 
     private function quota(ResourceQuota $quota, bool $original): ?Quota
