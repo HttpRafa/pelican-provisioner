@@ -10,6 +10,7 @@ use App\Filament\App\Resources\Servers\Pages\ListServers;
 use App\Models\ActivityLog;
 use App\Models\Allocation;
 use App\Models\Egg;
+use App\Models\EggVariable;
 use App\Models\Node;
 use App\Models\Role;
 use App\Models\Server;
@@ -100,6 +101,24 @@ check('a float from a number field is stored as written', stored_environment($se
 reset_state(['allowed_eggs' => $usableEggs]);
 $server = create_server('i', $optionalEgg, rows: [['env_variable' => 'OPTIONAL_FLAG', 'variable_value' => null]]);
 check('a blank optional field is stored empty', stored_environment($server)['OPTIONAL_FLAG'], '');
+$hidden = EggVariable::query()->where('egg_id', $allowedEgg)->where('env_variable', 'HIDDEN_TOKEN');
+$hidden->clone()->update(['default_value' => '']);
+Filament::setCurrentPanel(Filament::getPanel('app'));
+$createThroughForm = fn () => Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', 'hidden')
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', 64)
+    ->set('data.disk', 64)
+    ->call('save');
+check('a hidden required variable without a default is not blamed on the user', notified($createThroughForm), ['This egg needs a startup value that you cannot set. Ask an administrator.']);
+$hidden->clone()->update(['default_value' => 'hidden-default-secret', 'rules' => json_encode(['required', 'integer'])]);
+check('nor one with an invalid default', outcome(fn () => create_server('j2', $allowedEgg)), 'invalid_fixed_variables');
+$hidden->clone()->update(['rules' => json_encode(['required', 'string'])]);
+$logs = implode('', array_map(fn (string $file): string => (string) file_get_contents($file), glob('/var/www/html/storage/logs/*.log') ?: []));
+$lines = array_values(array_filter(explode("\n", $logs), fn (string $line): bool => str_contains($line, 'variables the user cannot change: HIDDEN_TOKEN.')));
+check('the panel log names the variable', count($lines), 2);
+check('and not its value', str_contains($logs, 'hidden-default-secret'), false);
 check('a blank required field is refused', outcome(fn () => create_server('j', $allowedEgg, rows: [['env_variable' => 'SERVER_JAR', 'variable_value' => null]])), 'invalid_variables');
 
 reset_state(['allowed_eggs' => (string) $unusualEgg]);

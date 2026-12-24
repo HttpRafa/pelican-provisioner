@@ -37,6 +37,17 @@ final class ProvisionerLog
         );
     }
 
+    /** @param list<string> $variables */
+    public static function fixedVariablesInvalid(string $owner, string $egg, array $variables): string
+    {
+        return sprintf(
+            'Could not create a server for %s with the %s egg. Its default is missing or invalid for variables the user cannot change: %s.',
+            self::plain($owner),
+            self::plain($egg),
+            self::plain(implode(', ', $variables)),
+        );
+    }
+
     public static function syncFailed(string $server, string $owner): string
     {
         return sprintf(

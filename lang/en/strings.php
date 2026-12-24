@@ -60,6 +60,7 @@ return [
         'no_viable_node_found' => 'No node with free space is available. Ask an administrator.',
         'no_viable_allocation_found' => 'No free port is available. Ask an administrator.',
         'invalid_variables' => 'One or more startup variables are invalid.',
+        'invalid_fixed_variables' => 'This egg needs a startup value that you cannot set. Ask an administrator.',
         'busy' => 'Another change is already running. Wait a moment and try again.',
         'rate_limited' => 'Too many changes in a short time. Wait a few minutes and try again.',
         'invalid_settings' => 'Server creation is turned off because the plugin settings are invalid. Ask an administrator to save them again.',
