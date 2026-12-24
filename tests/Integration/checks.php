@@ -21,6 +21,7 @@ use Dotenv\Dotenv;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -654,6 +655,7 @@ check('a limit PostgreSQL cannot store does not throw', outcome(function () use 
     $refused = array_keys($enterQuota(2_147_483_648)->errors()->toArray());
 }), 'allowed');
 check('and is refused on every field', array_map(fn (string $field): string => Str::afterLast($field, '.'), $refused), ['cpu', 'memory', 'disk', 'server_limit']);
+check('and the text names the largest limit', in_array('Enter a whole number from 0 to 2147483647.', Arr::flatten($enterQuota(4_294_967_296)->errors()->toArray()), true), true);
 check('and stores nothing', ResourceQuota::query()->where('user_id', $qadmin->id)->exists(), false);
 check('the largest limit is stored', [outcome(fn () => $enterQuota(2_147_483_647)), ResourceQuota::query()->where('user_id', $qadmin->id)->value('memory')], ['allowed', 2_147_483_647]);
 ResourceQuota::query()->where('user_id', $qadmin->id)->delete();
