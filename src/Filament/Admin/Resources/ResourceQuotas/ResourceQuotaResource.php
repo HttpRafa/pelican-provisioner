@@ -187,7 +187,7 @@ class ResourceQuotaResource extends Resource
                             ->integer()
                             ->required()
                             ->minValue(0)
-                            ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
+                            ->maxValue(self::amountMaximum('server_limit'))
                             ->rules([self::amountRule()]),
                         ...self::allowlistFields(),
                         TextEntry::make('current_usage')
@@ -325,6 +325,12 @@ class ResourceQuotaResource extends Resource
         return QuotaAllowlist::ids($state);
     }
 
+    /** An amount saved before ABSOLUTE_MAX was lowered may stay, or nothing else on that quota could be edited. */
+    public static function amountMaximum(string $name): Closure
+    {
+        return fn (?ResourceQuota $record): int => max(ResourceAmounts::ABSOLUTE_MAX, (int) $record?->getAttribute($name));
+    }
+
     public static function amountRule(): Closure
     {
         // Filament evaluates a rule closure while building validation. The inner closure is the Laravel rule, which receives $attribute itself.
@@ -393,7 +399,7 @@ class ResourceQuotaResource extends Resource
             ->required()
             ->integer()
             ->minValue(0)
-            ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
+            ->maxValue(self::amountMaximum($name))
             ->rules([self::amountRule()])
             ->suffix($suffix);
     }
