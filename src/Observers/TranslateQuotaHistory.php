@@ -24,6 +24,11 @@ class TranslateQuotaHistory
             return;
         }
 
+        // The client API reads the same properties, and a script there expects the plain number.
+        if ($server && request()->is('api/*')) {
+            return;
+        }
+
         $properties = $entry->properties;
 
         if (!$properties instanceof Collection) {

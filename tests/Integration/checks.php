@@ -597,6 +597,13 @@ check('a resize records the old and new sizes', $stored(), [
 ]);
 check('and who did it', $resized?->actor_id, $alice->id);
 check('a create records the egg', $latest('server:provisioner.create')?->properties?->get('egg_id'), $allowedEgg);
+$panelRequest = request();
+as_user('alice');
+$response = app(\Illuminate\Contracts\Http\Kernel::class)->handle(\Illuminate\Http\Request::create("/api/client/servers/{$server->uuid}/activity", server: ['HTTP_ACCEPT' => 'application/json']));
+app()->instance('request', $panelRequest);
+$apiEntry = collect(json_decode((string) $response->getContent(), true)['data'] ?? [])->firstWhere('attributes.event', 'server:provisioner.resources');
+check('the client API returns the sizes as plain numbers', [$response->getStatusCode(), $apiEntry['attributes']['properties']['new_cpu'] ?? null, $apiEntry['attributes']['properties']['new_memory'] ?? null], [200, '20', '128']);
+as_user('alice');
 provisioner()->delete(Server::query()->findOrFail($server->id));
 check('a delete records the server', $latest('server:provisioner.delete')?->properties?->get('name'), 'audit');
 $labels = fn (): array => array_map(fn (string $event): ?string => $latest('server:provisioner.'.$event)?->getLabel(), ['create', 'resources', 'delete']);
