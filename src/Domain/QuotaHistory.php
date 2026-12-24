@@ -28,17 +28,17 @@ final class QuotaHistory
     /**
      * @return array<string, string>
      */
-    public static function properties(?string $actor, ?Quota $before, ?Quota $after, string $unlimited = 'unlimited'): array
+    public static function properties(?string $actor, ?Quota $before, ?Quota $after, string $unlimited = 'unlimited', string $suffix = ''): array
     {
         return [
             'actor' => self::actor($actor),
             'old_cpu' => self::figure($before, $before?->cpu, $unlimited, '%'),
-            'old_memory' => self::figure($before, $before?->memory, $unlimited),
-            'old_disk' => self::figure($before, $before?->disk, $unlimited),
+            'old_memory' => self::figure($before, $before?->memory, $unlimited, $suffix),
+            'old_disk' => self::figure($before, $before?->disk, $unlimited, $suffix),
             'old_servers' => self::figure($before, $before?->serverLimit, $unlimited),
             'new_cpu' => self::figure($after, $after?->cpu, $unlimited, '%'),
-            'new_memory' => self::figure($after, $after?->memory, $unlimited),
-            'new_disk' => self::figure($after, $after?->disk, $unlimited),
+            'new_memory' => self::figure($after, $after?->memory, $unlimited, $suffix),
+            'new_disk' => self::figure($after, $after?->disk, $unlimited, $suffix),
             'new_servers' => self::figure($after, $after?->serverLimit, $unlimited),
         ];
     }

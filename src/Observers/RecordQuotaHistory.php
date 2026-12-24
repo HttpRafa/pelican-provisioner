@@ -48,11 +48,12 @@ class RecordQuotaHistory
     private function writeLimits(ResourceQuota $quota, ?Quota $before, ?Quota $after, string $event): void
     {
         $unlimited = trans('pelican-provisioner::strings.history_unlimited');
+        $suffix = config('panel.use_binary_prefix') ? ' MiB' : ' MB';
 
         $this->activity->write(
             (int) $quota->user_id,
             $event,
-            fn (?string $actor): array => QuotaHistory::properties($actor, $before, $after, $unlimited),
+            fn (?string $actor): array => QuotaHistory::properties($actor, $before, $after, $unlimited, $suffix),
         );
     }
 

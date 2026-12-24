@@ -37,6 +37,16 @@ it('writes unlimited limits as unlimited, distinct from a quota that did not exi
         ->and(QuotaHistory::properties('  <b>ada</b>  ', null, null)['actor'])->toBe('ada');
 });
 
+it('stores memory and disk with their unit, and leaves unlimited and missing limits without one', function () {
+    $properties = QuotaHistory::properties('ada', null, new Quota(100, 2048, 0, 2), suffix: ' MiB');
+
+    expect($properties['new_memory'])->toBe('2048 MiB')
+        ->and($properties['new_disk'])->toBe('unlimited')
+        ->and($properties['old_memory'])->toBe('—')
+        ->and($properties['new_cpu'])->toBe('100%')
+        ->and($properties['new_servers'])->toBe('2');
+});
+
 it('names the server, owner, egg, and size in the panel log', function () {
     $created = ProvisionerLog::created('Survival', 'ada', 'Paper', 100, 2048, 10240);
     $denied = ProvisionerLog::denied('ada', 'resize', 'not_owner', 'Survival');

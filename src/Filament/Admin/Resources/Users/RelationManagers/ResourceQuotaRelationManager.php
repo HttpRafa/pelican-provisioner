@@ -182,10 +182,12 @@ class ResourceQuotaRelationManager extends RelationManager
             return trans('pelican-provisioner::strings.admin.empty_user');
         }
 
+        $suffix = config('panel.use_binary_prefix') ? ' MiB' : ' MB';
+
         return trans('pelican-provisioner::strings.admin.using_default', [
             'cpu' => $default->cpu,
-            'memory' => $default->memory,
-            'disk' => $default->disk,
+            'memory' => $default->memory.$suffix,
+            'disk' => $default->disk.$suffix,
             'servers' => $default->serverCap() ?? trans('pelican-provisioner::strings.no_limit'),
         ]);
     }
