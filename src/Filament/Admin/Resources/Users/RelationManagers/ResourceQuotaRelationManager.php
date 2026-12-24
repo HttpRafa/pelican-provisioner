@@ -145,7 +145,8 @@ class ResourceQuotaRelationManager extends RelationManager
                     return;
                 }
 
-                QuotaBan::query()->create(['user_id' => $owner->id]);
+                // Another administrator may have banned the user while this dialog was open.
+                QuotaBan::query()->createOrFirst(['user_id' => $owner->id]);
             });
     }
 
