@@ -562,6 +562,12 @@ check('and who did it', $resized?->actor_id, $alice->id);
 check('a create records the egg', $latest('server:provisioner.create')?->properties?->get('egg_id'), $allowedEgg);
 provisioner()->delete(Server::query()->findOrFail($server->id));
 check('a delete records the server', $latest('server:provisioner.delete')?->properties?->get('name'), 'audit');
+$labels = fn (): array => array_map(fn (string $event): ?string => $latest('server:provisioner.'.$event)?->getLabel(), ['create', 'resources', 'delete']);
+check('the activity page describes all three', $labels(), [
+    'Created the server with <b>10%</b> CPU, <b>64 MiB</b> memory, and <b>64 MiB</b> disk',
+    'Changed the resources from <b>10%</b> CPU, <b>64 MiB</b> memory, and <b>64 MiB</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>256 MiB</b> disk',
+    'Deleted the server <b>audit</b>',
+]);
 reset_state(['allowed_eggs' => $usableEggs]);
 $server = mark_installed(create_server('audit2', $allowedEgg));
 as_user('bob');

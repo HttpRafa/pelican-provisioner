@@ -82,6 +82,8 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
             return;
         }
 
+        $suffix = config('panel.use_binary_prefix') ? ' MiB' : ' MB';
+
         foreach (['en', 'de'] as $locale) {
             $path = dirname(__DIR__, 2)."/lang/{$locale}/activity.php";
             $lines = is_file($path) ? require $path : null;
@@ -95,7 +97,8 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
 
             foreach ($lines as $key => $line) {
                 if (is_string($key) && is_string($line)) {
-                    $flat['activity.'.$key] = $line;
+                    // The panel fills in only what the entry stored, and server entries store plain numbers.
+                    $flat['activity.'.$key] = str_replace(':suffix', $suffix, $line);
                 }
             }
 
