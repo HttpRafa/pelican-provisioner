@@ -343,7 +343,7 @@ final class ServerProvisioner
                 'start_on_completion' => true,
                 'oom_killer' => false,
                 'database_limit' => $settings->databaseLimit,
-                'allocation_limit' => $settings->allocationLimit,
+                'allocation_limit' => $settings->serverAllocationLimit(),
                 'backup_limit' => $settings->backupLimit,
             ]);
         } catch (ValidationException $exception) {
