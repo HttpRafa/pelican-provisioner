@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PelicanProvisioner\Filament\App\Pages;
 
+use App\Enums\StartupVariableType;
 use App\Filament\Components\Forms\Fields\StartupVariable;
 use App\Filament\Server\Pages\Console;
 use App\Models\Egg;
@@ -375,16 +376,27 @@ class CreateServerPage extends Page
         $this->eggOptionCache = $options;
     }
 
-    /** @return list<array{env_variable: string, variable_value: string|null}> */
+    /** @return list<array{env_variable: string, variable_value: int|string|null}> */
     private function variableState(mixed $eggId): array
     {
         return array_values(array_map(
             fn (EggVariable $variable): array => [
                 'env_variable' => $variable->env_variable,
-                'variable_value' => $variable->default_value,
+                'variable_value' => $this->initialValue($variable),
             ],
             $this->trustedVariables($eggId),
         ));
+    }
+
+    /** Rows set this way skip the field's state casts, and a toggle shows every non-empty string as on, including "0". */
+    private function initialValue(EggVariable $variable): int|string|null
+    {
+        $default = $variable->default_value;
+        $type = StartupVariable::make('variable_value')->variableRules($variable->rules)->getType();
+
+        return $type === StartupVariableType::Toggle && filled($default)
+            ? (int) filter_var($default, FILTER_VALIDATE_BOOLEAN)
+            : $default;
     }
 
     private function trustedVariable(Get $get): ?EggVariable

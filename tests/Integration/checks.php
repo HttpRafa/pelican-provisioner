@@ -51,6 +51,7 @@ $optionalEgg = (int) $eggs['Audit Optional'];
 $bigNumberEgg = (int) $eggs['Audit Big Number'];
 $forbiddenEgg = (int) $eggs['Audit Forbidden'];
 $unusualEgg = (int) $eggs['Audit Unusual Names'];
+$toggleEgg = (int) $eggs['Audit Toggles'];
 $usableEggs = implode(',', [$allowedEgg, $optionalEgg, $bigNumberEgg]);
 
 $alice = User::query()->where('username', 'alice')->firstOrFail();
@@ -532,6 +533,22 @@ check('a long number keeps every digit', $server ? stored_environment($server)['
 reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($forbiddenEgg, 'form-forbidden');
 check('an egg outside the list shows no variables', array_values((array) $page->get('data.variables')), []);
+
+reset_state(['allowed_eggs' => (string) $toggleEgg]);
+$page = $openCreateForm($toggleEgg, 'form-toggles');
+check('a toggle starts as its default, and a blank default or a select stays as it is', array_column((array) $page->get('data.variables'), 'variable_value', 'env_variable'), [
+    'TOGGLE_OFF' => 0, 'TOGGLE_ON' => 1, 'TOGGLE_WORD' => 0, 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => 0, 'CHOICE' => '0',
+]);
+$page->call('save');
+$server = Server::query()->where('name', 'form-toggles')->first();
+check('and what it shows is stored', $server ? stored_environment($server) : $page->errors()->toArray(), [
+    'CHOICE' => '0', 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => '0', 'TOGGLE_OFF' => '0', 'TOGGLE_ON' => '1', 'TOGGLE_WORD' => '0',
+]);
+reset_state(['allowed_eggs' => (string) $toggleEgg]);
+$page = $openCreateForm($toggleEgg, 'form-toggled');
+$page->set('data.variables.'.$rowKey($page, 'TOGGLE_OFF').'.variable_value', true)->call('save');
+$server = Server::query()->where('name', 'form-toggled')->first();
+check('a toggle switched on is stored as 1', $server ? stored_environment($server)['TOGGLE_OFF'] : null, '1');
 
 section('Resize form, used normally');
 
