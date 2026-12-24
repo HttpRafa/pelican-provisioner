@@ -109,6 +109,17 @@ it('describes an access change with its own event and fields', function () {
         ->and(array_intersect(QuotaHistory::LIMIT_FIELDS, QuotaHistory::ACCESS_FIELDS))->toBe([]);
 });
 
+it('sees no limits change between a server limit of null and 0', function () {
+    $quota = fn (int $cpu, ?int $servers): Quota => new Quota($cpu, 1, 1, $servers);
+
+    expect(QuotaHistory::limitsDiffer($quota(1, null), $quota(1, 0)))->toBeFalse()
+        ->and(QuotaHistory::limitsDiffer($quota(1, 0), $quota(1, null)))->toBeFalse()
+        ->and(QuotaHistory::limitsDiffer($quota(1, null), $quota(1, 1)))->toBeTrue()
+        ->and(QuotaHistory::limitsDiffer($quota(1, 2), $quota(1, 0)))->toBeTrue()
+        ->and(QuotaHistory::limitsDiffer($quota(1, null), $quota(0, 0)))->toBeTrue()
+        ->and(QuotaHistory::limitsDiffer(null, $quota(0, null)))->toBeTrue();
+});
+
 it('stores access rules without a language', function () {
     expect(QuotaHistory::rule(null, 3, true))->toBe('inherit')
         ->and(QuotaHistory::rule(AccessMode::Overwrite, 0, true))->toBe('all_eggs')

@@ -73,6 +73,14 @@ final class QuotaHistory
         ];
     }
 
+    /** A server limit of null and one of 0 are the same limit. */
+    public static function limitsDiffer(?Quota $before, ?Quota $after): bool
+    {
+        $limits = static fn (?Quota $quota): ?array => $quota === null ? null : [$quota->cpu, $quota->memory, $quota->disk, $quota->serverCap()];
+
+        return $limits($before) !== $limits($after);
+    }
+
     /** An access rule as it is stored, for example "additive (2)". */
     public static function rule(?AccessMode $mode, int $count, bool $everyEgg): string
     {

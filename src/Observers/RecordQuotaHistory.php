@@ -31,8 +31,11 @@ class RecordQuotaHistory
 
     public function updated(ResourceQuota $quota): void
     {
-        if ($quota->wasChanged(QuotaHistory::LIMIT_FIELDS)) {
-            $this->writeLimits($quota, $this->quota($quota, true), $this->quota($quota, false), QuotaHistory::EVENT);
+        $before = $this->quota($quota, true);
+        $after = $this->quota($quota, false);
+
+        if ($quota->wasChanged(QuotaHistory::LIMIT_FIELDS) && QuotaHistory::limitsDiffer($before, $after)) {
+            $this->writeLimits($quota, $before, $after, QuotaHistory::EVENT);
         }
 
         if ($quota->wasChanged(QuotaHistory::ACCESS_FIELDS)) {

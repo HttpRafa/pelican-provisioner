@@ -623,6 +623,11 @@ check('the access entry names the actor and the new egg rule', [$accessEntry?->p
 check('and its label is translated', str_contains((string) $accessEntry?->getLabel(), 'changed which eggs and nodes'), true);
 $aliceQuota->forceFill(['cpu' => 300])->save();
 check('a limits change writes only a limits entry', [$history('user:provisioner.quota') - $limitsBefore, $history('user:provisioner.quota_access') - $accessBefore], [1, 1]);
+$aliceQuota->forceFill(['server_limit' => null])->save();
+$limitsBefore = $history('user:provisioner.quota');
+$aliceQuota->forceFill(['server_limit' => 0])->save();
+$aliceQuota->forceFill(['server_limit' => null])->save();
+check('a server limit of 0 instead of none, or back, writes no entry', $history('user:provisioner.quota') - $limitsBefore, 0);
 reset_state();
 ResourceQuota::query()->where('user_id', $alice->id)->update(['egg_mode' => null, 'allowed_egg_ids' => null]);
 
