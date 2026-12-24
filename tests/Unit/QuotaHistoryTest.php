@@ -50,11 +50,11 @@ it('stores memory and disk with their unit, and leaves unlimited and missing lim
 });
 
 it('names the server, owner, egg, and size in the panel log', function () {
-    $created = ProvisionerLog::created('Survival', 'ada', 'Paper', 100, 2048, 10240);
+    $created = ProvisionerLog::created('Survival', 'ada', 'Paper', 100, 2048, 0, ' MiB');
     $denied = ProvisionerLog::denied('ada', 'resize', 'not_owner', 'Survival');
     $sync = ProvisionerLog::syncFailed('Survival', 'ada');
 
-    expect($created)->toBe('Created server "Survival" for ada with the Paper egg (100% CPU, 2048 memory, 10240 disk).')
+    expect($created)->toBe('Created server "Survival" for ada with the Paper egg (100% CPU, 2048 MiB memory, unlimited disk).')
         ->and($denied)->toContain('ada')
         ->and($denied)->toContain('Survival')
         ->and($denied)->toContain('not_owner')
