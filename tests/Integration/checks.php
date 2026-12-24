@@ -612,7 +612,13 @@ node_answers(500);
 check('a delete the node refuses sends the owner to an administrator', $deleteThroughPage(), ['The server could not be deleted. Ask an administrator to check the panel log.']);
 node_answers(204);
 config()->set('database.connections.second', config('database.connections.'.config('database.default')));
-DB::connection('second')->select('SELECT GET_LOCK(?, 0)', ['pp_quota_'.$alice->id]);
+// The name comes from the query the plugin sends, so this check does not have to know how it is built.
+DB::enableQueryLog();
+app(UserLock::class)->run($alice->id, fn () => null);
+$lockName = collect(DB::getQueryLog())->first(fn (array $query): bool => str_contains($query['query'], 'GET_LOCK'))['bindings'][0];
+DB::disableQueryLog();
+DB::flushQueryLog();
+DB::connection('second')->select('SELECT GET_LOCK(?, 0)', [$lockName]);
 check('a delete during another change asks to wait a moment', $deleteThroughPage(), ['Another change is already running. Wait a moment and try again.']);
 DB::purge('second');
 use_up_changes($alice);
