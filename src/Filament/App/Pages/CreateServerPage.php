@@ -36,6 +36,7 @@ use PelicanProvisioner\Domain\Grant;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\PositiveId;
 use PelicanProvisioner\Domain\ProvisioningException;
+use PelicanProvisioner\Domain\ProvisioningFailure;
 use PelicanProvisioner\Domain\QuotaAllowlist;
 use PelicanProvisioner\Domain\QuotaPolicy;
 use PelicanProvisioner\Domain\ResourceAmountParser;
@@ -129,7 +130,7 @@ class CreateServerPage extends Page
                                 ->prefixIcon('tabler-egg')
                                 ->options(fn (): array => $this->eggOptions())
                                 ->placeholder(fn (): string => $this->eggOptions() === []
-                                    ? trans('pelican-provisioner::strings.no_eggs')
+                                    ? trans('pelican-provisioner::strings.'.(app(SettingsRepository::class)->current()->createUsable ? 'no_eggs' : 'notifications.invalid_settings'))
                                     : trans('pelican-provisioner::strings.select_egg'))
                                 ->required()
                                 ->searchable()
@@ -225,9 +226,14 @@ class CreateServerPage extends Page
 
     public function save(): void
     {
-        $data = $this->form->getState();
-
         try {
+            // The egg list is empty then, so the form's own validation would blame the chosen egg.
+            if (!app(SettingsRepository::class)->current()->createUsable) {
+                throw new ProvisioningException(ProvisioningFailure::InvalidSettings);
+            }
+
+            $data = $this->form->getState();
+
             $server = app(ServerProvisioner::class)->create(
                 name: $data['name'] ?? null,
                 eggId: $data['egg_id'] ?? null,

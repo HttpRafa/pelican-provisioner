@@ -35,6 +35,7 @@ use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\Pages\ManageResou
 use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\ResourceQuotaResource;
 use PelicanProvisioner\Filament\Admin\Resources\Users\RelationManagers\ResourceQuotaRelationManager;
 use PelicanProvisioner\Filament\App\Pages\CreateServerPage;
+use PelicanProvisioner\Filament\Components\Actions\CreateServerAction;
 use PelicanProvisioner\Filament\Server\Pages\ServerResourcePage;
 use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
@@ -212,6 +213,19 @@ $nodeError = fn (?int $memory): ?string => Livewire::actingAs($alice)->test(Crea
 check('the form says when no node has room', $nodeError(50000), 'No node with free space is available. Ask an administrator.');
 check('and asks for a node when one has room or a size is missing', [$nodeError(64), $nodeError(null)], ['The node field is required.', 'The node field is required.']);
 $access(['node_mode' => null, 'allowed_node_ids' => null, 'egg_mode' => null, 'allowed_egg_ids' => null, 'allow_all_eggs' => false]);
+
+section('Creating: invalid stored settings');
+
+$invalidSettings = 'Server creation is turned off because the plugin settings are invalid. Ask an administrator to save them again.';
+$noEggs = 'No eggs are available. Ask an administrator to allow at least one.';
+$eggPlaceholder = fn (): ?string => Livewire::actingAs($alice)->test(CreateServerPage::class)->instance()->form->getComponentByStatePath('egg_id')?->getPlaceholder();
+reset_state(['deployment_ports' => 'abc']);
+check('the button blames invalid settings and not the eggs', CreateServerAction::make()->getTooltip(), $invalidSettings);
+check('so does the egg field', $eggPlaceholder(), $invalidSettings);
+$page = Livewire::actingAs($alice)->test(CreateServerPage::class);
+check('and submitting', [notified(fn () => $page->call('save')), $page->errors()->toArray()], [[$invalidSettings], []]);
+reset_state();
+check('valid settings without an egg still say so', [CreateServerAction::make()->getTooltip(), $eggPlaceholder()], [$noEggs, $noEggs]);
 
 section('Creating: quota and rate limit');
 
