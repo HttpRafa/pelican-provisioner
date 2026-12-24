@@ -243,20 +243,19 @@ class ServerResourcePage extends ServerFormPage
             'memory' => $usage->unlimitedMemoryServers,
             default => $usage->unlimitedDiskServers,
         };
-        $maximum = app(QuotaPolicy::class)->maximum($limit, $used, $unlimited);
-
-        if ($maximum === null) {
-            return ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX];
-        }
-
         $current = match ($resource) {
             'cpu' => (int) $server->cpu,
             'memory' => (int) $server->memory,
             default => (int) $server->disk,
         };
 
-        // Keeping or reducing the current size stays possible when the quota is already spent.
-        return ['min' => 1, 'max' => max($maximum, $current)];
+        $maximum = app(QuotaPolicy::class)->resizeMaximum($limit, $used, $unlimited, $current);
+
+        if ($maximum === null) {
+            return ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX];
+        }
+
+        return ['min' => 1, 'max' => $maximum];
     }
 
     private function memorySuffix(): string
