@@ -573,7 +573,8 @@ $server = mark_installed(create_server('audit', $allowedEgg));
 resize($server, 20, 128, 256);
 $latest = fn (string $event) => ActivityLog::query()->where('event', $event)->latest('id')->first();
 $resized = $latest('server:provisioner.resources');
-check('a resize records the old and new sizes', $resized?->properties?->only(['old_cpu', 'old_memory', 'old_disk', 'new_cpu', 'new_memory', 'new_disk'])->all(), [
+$stored = fn (): array => array_intersect_key((array) json_decode((string) DB::table('activity_logs')->where('id', $resized?->id)->value('properties'), true), array_flip(['old_cpu', 'old_memory', 'old_disk', 'new_cpu', 'new_memory', 'new_disk']));
+check('a resize records the old and new sizes', $stored(), [
     'old_cpu' => 10, 'old_memory' => 64, 'old_disk' => 64, 'new_cpu' => 20, 'new_memory' => 128, 'new_disk' => 256,
 ]);
 check('and who did it', $resized?->actor_id, $alice->id);
@@ -586,6 +587,8 @@ check('the activity page describes all three', $labels(), [
     'Changed the resources from <b>10%</b> CPU, <b>64 MiB</b> memory, and <b>64 MiB</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>256 MiB</b> disk',
     'Deleted the server <b>audit</b>',
 ]);
+DB::table('activity_logs')->where('id', $resized?->id)->update(['properties' => json_encode(['old_cpu' => 0, 'old_memory' => 0, 'old_disk' => 0, 'new_cpu' => 20, 'new_memory' => 128, 'new_disk' => 0])]);
+check('and shows 0 as unlimited', $labels()[1], 'Changed the resources from <b>unlimited</b> CPU, <b>unlimited</b> memory, and <b>unlimited</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>unlimited</b> disk');
 reset_state(['allowed_eggs' => $usableEggs]);
 $server = mark_installed(create_server('audit2', $allowedEgg));
 as_user('bob');

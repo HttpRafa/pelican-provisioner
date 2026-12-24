@@ -6,6 +6,7 @@ use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\ProvisionerLog;
 use PelicanProvisioner\Domain\Quota;
 use PelicanProvisioner\Domain\QuotaHistory;
+use PelicanProvisioner\Domain\ServerHistory;
 
 it('records who changed a quota and the old and new limits', function () {
     $created = QuotaHistory::properties('ada', null, new Quota(0, 2048, 10240, 2));
@@ -130,4 +131,9 @@ it('translates the stored words when an entry is read, and nothing else', functi
 
     $old = ['new_cpu' => 'no limit', 'eggs' => 'Add to the global list (2)', 'nodes' => 'Use the global rules'];
     expect(QuotaHistory::translate($old, $translate))->toBe($old);
+});
+
+it('shows the sizes of a server entry with units and 0 as unlimited', function () {
+    expect(ServerHistory::readable(['egg_id' => 0, 'cpu' => 100, 'memory' => 0, 'disk' => 512, 'name' => 'x'], 'unlimited', ' MiB'))
+        ->toBe(['egg_id' => 0, 'cpu' => '100%', 'memory' => 'unlimited', 'disk' => '512 MiB', 'name' => 'x']);
 });
