@@ -521,6 +521,8 @@ sort($fields);
 check('the browser receives only the three fields', $fields, ['cpu', 'disk', 'memory']);
 $page->set('data.memory', 128)->call('save');
 check('a size inside the quota saves', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 128]);
+$html = $openResizeForm()->set('data.cpu', 50)->set('data.memory', 48)->html();
+check('the hint has a space before the unit but not before the percent sign', [preg_match('/\b2000 Mi?B left/', $html), preg_match('/\b150% left/', $html)], [1, 1]);
 $page = $openResizeForm()->set('data.memory', 999999)->call('save');
 check('a size over the quota is refused with the right limit', $page->errors()->toArray()['data.memory'][0] ?? null, 'The memory may not be greater than 2048.');
 ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 64]);
