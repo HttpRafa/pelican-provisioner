@@ -524,6 +524,9 @@ check('a size inside the quota saves', [$page->errors()->toArray(), Server::quer
 $page = $openResizeForm()->set('data.memory', 999999)->call('save');
 check('a size over the quota is refused with the right limit', $page->errors()->toArray()['data.memory'][0] ?? null, 'The memory may not be greater than 2048.');
 ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 64]);
+$hasHint = fn (int $typed, string $amount): bool => preg_match('/(?<!\d)'.preg_quote($amount, '/').'\s*Mi?B left/', $openResizeForm()->set('data.memory', $typed)->html()) === 1;
+check('the hint for an owner over quota counts from the quota', $hasHint(40, '24'), true);
+check('and does not go below zero', $hasHint(100, '0'), true);
 $page = $openResizeForm()->set('data.memory', 100)->call('save');
 check('an owner over quota can shrink through the form', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 100]);
 
