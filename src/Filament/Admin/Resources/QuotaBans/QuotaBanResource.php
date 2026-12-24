@@ -6,6 +6,7 @@ namespace PelicanProvisioner\Filament\Admin\Resources\QuotaBans;
 
 use App\Enums\CustomizationKey;
 use App\Filament\Admin\Resources\Users\Pages\EditUser;
+use App\Filament\Components\Tables\Columns\DateTimeColumn;
 use App\Models\User;
 use Closure;
 use Filament\Actions\CreateAction;
@@ -89,9 +90,8 @@ class QuotaBanResource extends Resource
                     ->url(fn (QuotaBan $ban): ?string => $ban->user !== null && user()?->can('update', $ban->user)
                         ? EditUser::getUrl(['record' => $ban->user])
                         : null),
-                TextColumn::make('created_at')
+                DateTimeColumn::make('created_at')
                     ->label(trans('pelican-provisioner::strings.admin.banned_at'))
-                    ->dateTime()
                     ->sortable(),
             ])
             ->recordActions([
