@@ -185,9 +185,15 @@ final class ServerProvisioner
         try {
             app(DaemonServerRepository::class)->setServer($server)->sync();
         } catch (ConnectionException|RequestException $exception) {
-            Log::warning(ProvisionerLog::syncFailed((string) $server->name, (string) $actor->username), [
+            // Not the exception's message, which can quote the node's address or its answer.
+            $reason = $exception instanceof RequestException
+                ? 'HTTP '.$exception->response->status()
+                : class_basename($exception);
+
+            Log::warning(ProvisionerLog::syncFailed((string) $server->name, (string) $actor->username, $reason), [
                 'server_id' => $server->id,
                 'user_id' => $actor->id,
+                'reason' => $reason,
             ]);
 
             throw $exception;

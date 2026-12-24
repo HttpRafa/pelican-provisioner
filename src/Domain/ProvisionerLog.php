@@ -48,12 +48,13 @@ final class ProvisionerLog
         );
     }
 
-    public static function syncFailed(string $server, string $owner): string
+    public static function syncFailed(string $server, string $owner, string $reason): string
     {
         return sprintf(
-            'Could not sync resource limits for server "%s" owned by %s. The node did not answer.',
+            'Could not sync resource limits for server "%s" owned by %s. The node did not accept the change (%s).',
             self::plain($server),
             self::plain($owner),
+            self::plain($reason),
         );
     }
 

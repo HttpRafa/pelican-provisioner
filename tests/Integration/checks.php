@@ -345,6 +345,20 @@ check('a refused delete reports a failure', outcome(fn () => provisioner()->dele
 check('and keeps the server', Server::query()->whereKey($server->id)->exists(), true);
 check('a refused sync still saves the new size', str_starts_with(outcome(fn () => resize($server, 20, 64, 64)), 'error RequestException'), true);
 check('and that size is stored', Server::query()->findOrFail($server->id)->cpu, 20);
+$syncFailures = function (): array {
+    $logs = implode('', array_map(fn (string $file): string => (string) file_get_contents($file), glob('/var/www/html/storage/logs/*.log') ?: []));
+    preg_match_all('/Could not sync resource limits.*/', $logs, $matches);
+
+    return $matches[0];
+};
+$lines = $syncFailures();
+check('the panel log names the status the node answered with', count($lines) === 1 && str_contains($lines[0], 'The node did not accept the change (HTTP 500).') && str_contains($lines[0], '"reason":"HTTP 500"'), true);
+$node = Node::query()->findOrFail($server->node_id);
+Node::query()->whereKey($node->id)->update(['daemon_connect' => 1]);
+check('an unreachable node still saves the new size', str_starts_with(outcome(fn () => resize($server, 30, 64, 64)), 'error ConnectionException'), true);
+Node::query()->whereKey($node->id)->update(['daemon_connect' => $node->daemon_connect]);
+$line = $syncFailures()[1] ?? '';
+check('and the log names the connection error without the address', [str_contains($line, '(ConnectionException).'), str_contains($line, '://')], [true, false]);
 node_answers(404);
 check('a 404 on delete means the node has nothing left', outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'allowed');
 check('and removes the panel row', Server::query()->whereKey($server->id)->exists(), false);
@@ -581,6 +595,9 @@ sort($fields);
 check('the browser receives only the three fields', $fields, ['cpu', 'disk', 'memory']);
 $page->set('data.memory', 128)->call('save');
 check('a size inside the quota saves', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 128]);
+node_answers(500);
+check('a size the node refuses is not blamed on a silent node', notified(fn () => $openResizeForm()->set('data.memory', 130)->call('save')), ['The panel saved the new limits, but the node did not accept the change. Restart the server later to apply them. If that does not help, ask an administrator.']);
+node_answers(204);
 config()->set('pelican-provisioner.can_users_delete_servers', 'true');
 $deleteThroughPage = fn (): array => notified(fn () => $openResizeForm()->call('mountAction', 'delete_server')->call('callMountedAction'));
 node_answers(500);
