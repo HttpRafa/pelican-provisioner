@@ -128,6 +128,16 @@ it('treats a row without a value as a locked field the form did not submit', fun
     ]))->toBe(['OPTIONAL_FLAG' => null]);
 });
 
+it('keeps every variable name the panel accepts', function (string $name) {
+    $submitted = SubmittedVariables::fromRepeater([['env_variable' => $name, 'variable_value' => 'typed']]);
+
+    expect((new EnvironmentBuilder())->build([new EggVariableDefinition($name, 'default', true, true)], $submitted))->toBe([$name => 'typed']);
+})->with(['SERVER_JAR', 'MOD-ID', '2FA_CODE', '-', '123', 'CAFÉ', str_repeat('ä', 255)]);
+
+it('ignores variable names the panel would refuse', function (string $name) {
+    expect(SubmittedVariables::fromRepeater([['env_variable' => $name, 'variable_value' => 'typed']]))->toBe([]);
+})->with(['', 'WITH SPACE', 'A.B', 'A=B', "A\n", "A\0", "A\xFF", str_repeat('ä', 256)]);
+
 it('ignores forged repeater rows and rejects huge payloads', function () {
     expect(SubmittedVariables::fromRepeater([
         ['env_variable' => 'SERVER_JAR', 'variable_value' => 'paper.jar'],

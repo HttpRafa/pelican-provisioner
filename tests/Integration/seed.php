@@ -74,6 +74,10 @@ seed_egg('Audit Optional', [
 seed_egg('Audit Big Number', [
     ['STEAM_ID', '1', true, true, ['required', 'numeric']],
 ]);
+seed_egg('Audit Unusual Names', [
+    ['MOD-ID', '0', true, true, ['required', 'string']],
+    ['2FA_CODE', 'none', true, true, ['required', 'string']],
+]);
 seed_egg('Audit Forbidden', [
     ['LICENSE_KEY', 'CORP-LICENSE-1234', true, false, ['required', 'string']],
 ]);

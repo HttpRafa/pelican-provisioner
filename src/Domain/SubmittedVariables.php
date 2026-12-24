@@ -36,7 +36,8 @@ final class SubmittedVariables
 
             $name = $row['env_variable'] ?? null;
 
-            if (!is_string($name) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,254}$/', $name) !== 1) {
+            // The panel's own rule for a variable name: alphaDash, which includes letters outside ASCII, with 1 to 255 characters.
+            if (!is_string($name) || preg_match('/\A[\pL\pM\pN_-]{1,255}\z/u', $name) !== 1) {
                 continue;
             }
 

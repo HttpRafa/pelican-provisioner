@@ -49,6 +49,7 @@ $allowedEgg = (int) $eggs['Audit Allowed'];
 $optionalEgg = (int) $eggs['Audit Optional'];
 $bigNumberEgg = (int) $eggs['Audit Big Number'];
 $forbiddenEgg = (int) $eggs['Audit Forbidden'];
+$unusualEgg = (int) $eggs['Audit Unusual Names'];
 $usableEggs = implode(',', [$allowedEgg, $optionalEgg, $bigNumberEgg]);
 
 $alice = User::query()->where('username', 'alice')->firstOrFail();
@@ -100,6 +101,13 @@ reset_state(['allowed_eggs' => $usableEggs]);
 $server = create_server('i', $optionalEgg, rows: [['env_variable' => 'OPTIONAL_FLAG', 'variable_value' => null]]);
 check('a blank optional field is stored empty', stored_environment($server)['OPTIONAL_FLAG'], '');
 check('a blank required field is refused', outcome(fn () => create_server('j', $allowedEgg, rows: [['env_variable' => 'SERVER_JAR', 'variable_value' => null]])), 'invalid_variables');
+
+reset_state(['allowed_eggs' => (string) $unusualEgg]);
+$server = create_server('j2', $unusualEgg, rows: [
+    ['env_variable' => 'MOD-ID', 'variable_value' => '42'],
+    ['env_variable' => '2FA_CODE', 'variable_value' => 'abc'],
+]);
+check('names with a dash or a leading digit keep what was typed', stored_environment($server), ['2FA_CODE' => 'abc', 'MOD-ID' => '42']);
 
 section('Creating: egg and node access per quota');
 
