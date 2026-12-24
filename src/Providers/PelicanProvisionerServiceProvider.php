@@ -12,6 +12,7 @@ use App\Filament\App\Resources\Servers\Pages\ListServers;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Databases\DatabaseManagementService;
+use App\Services\Servers\ServerCreationService;
 use App\Services\Servers\ServerDeletionService;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionInterface;
@@ -27,13 +28,15 @@ use PelicanProvisioner\Observers\RecordQuotaBanHistory;
 use PelicanProvisioner\Observers\RecordQuotaHistory;
 use PelicanProvisioner\Policies\QuotaBanPolicy;
 use PelicanProvisioner\Policies\ResourceQuotaPolicy;
+use PelicanProvisioner\Services\PlacementLock;
+use PelicanProvisioner\Services\PlacingDaemonServerRepository;
 use PelicanProvisioner\Services\QuotaAccess;
 use PelicanProvisioner\Services\ServerProvisioner;
 use PelicanProvisioner\Services\StrictDaemonServerRepository;
 use PelicanProvisioner\Services\UsageQuery;
 
 /**
- * Usage and access are scoped so Octane does not keep them for the next request. The policy is registered here because the panel does not discover plugin policies on its own. Only this plugin's provisioner gets the strict node client, so deleting a server from the admin area behaves as it always did.
+ * Usage and access are scoped so Octane does not keep them for the next request. The policy is registered here because the panel does not discover plugin policies on its own. Only this plugin's provisioner gets its own node clients, so creating or deleting a server from the admin area behaves as it always did.
  */
 class PelicanProvisionerServiceProvider extends ServiceProvider
 {
@@ -41,6 +44,13 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
     {
         $this->app->scoped(UsageQuery::class);
         $this->app->scoped(QuotaAccess::class);
+        // The provisioner and its node client must share one instance, because one takes the lock and the other gives it back.
+        $this->app->scoped(PlacementLock::class);
+        $this->app->when(ServerProvisioner::class)
+            ->needs(ServerCreationService::class)
+            ->give(fn (Container $app): ServerCreationService => $app->make(ServerCreationService::class, [
+                'daemonServerRepository' => $app->make(PlacingDaemonServerRepository::class),
+            ]));
         $this->app->when(ServerProvisioner::class)
             ->needs(ServerDeletionService::class)
             ->give(fn (Container $app): ServerDeletionService => new ServerDeletionService(
