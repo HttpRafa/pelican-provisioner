@@ -516,6 +516,10 @@ Filament::setCurrentPanel(Filament::getPanel('admin'));
 check('admin quota list', outcome(fn () => Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->call('loadTable')), 'allowed');
 check('admin ban list', outcome(fn () => Livewire::actingAs($admin)->test(ManageQuotaBans::class)->call('loadTable')), 'allowed');
 check('quota section on the admin user page', outcome(fn () => Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class])), 'allowed');
+ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 0]);
+$dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
+    ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());
+check('the quota dialog shows a server limit of 0 as no limit', str_contains($dialog->toHtml(), 'No limit'), true);
 
 section('Quota history for the owner');
 

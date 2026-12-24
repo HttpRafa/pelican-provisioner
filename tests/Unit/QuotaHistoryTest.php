@@ -26,12 +26,12 @@ it('records who changed a quota and the old and new limits', function () {
 });
 
 it('writes unlimited limits as unlimited, distinct from a quota that did not exist', function () {
-    $properties = QuotaHistory::properties('ada', new Quota(0, 0, 0, 0), new Quota(0, 0, 0, null), 'unbegrenzt');
+    $properties = QuotaHistory::properties('ada', new Quota(0, 0, 0, 0), new Quota(0, 0, 0, null), 'no limit');
     $created = QuotaHistory::properties('ada', null, new Quota(0, 0, 0, null));
 
-    expect($properties['old_cpu'])->toBe('unbegrenzt')
-        ->and($properties['old_servers'])->toBe('unbegrenzt')
-        ->and($properties['new_servers'])->toBe('unbegrenzt')
+    expect($properties['old_cpu'])->toBe('no limit')
+        ->and($properties['old_servers'])->toBe('no limit')
+        ->and($properties['new_servers'])->toBe('no limit')
         ->and($created['old_servers'])->toBe('—')
         ->and($created['new_servers'])->toBe('unlimited')
         ->and(QuotaHistory::properties('  <b>ada</b>  ', null, null)['actor'])->toBe('ada');
