@@ -23,6 +23,7 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -139,7 +140,7 @@ class ResourceQuotaResource extends Resource
                 CreateAction::make()->createAnother(false),
             ])
             ->emptyStateIcon('tabler-cube-plus')
-            ->emptyStateDescription(trans('pelican-provisioner::strings.admin.empty'))
+            ->emptyStateDescription(fn (HasTable $livewire): ?string => $livewire->hasTableSearch() ? null : trans('pelican-provisioner::strings.admin.empty'))
             ->defaultSort('id', 'desc')
             ->paginationMode(PaginationMode::Simple)
             ->paginated([10, 25, 50])

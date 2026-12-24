@@ -16,6 +16,7 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -107,7 +108,7 @@ class QuotaBanResource extends Resource
                     ->createAnother(false),
             ])
             ->emptyStateIcon('tabler-ban')
-            ->emptyStateDescription(trans('pelican-provisioner::strings.admin.ban_empty'))
+            ->emptyStateDescription(fn (HasTable $livewire): ?string => $livewire->hasTableSearch() ? null : trans('pelican-provisioner::strings.admin.ban_empty'))
             ->defaultSort('id', 'desc')
             ->paginationMode(PaginationMode::Simple)
             ->paginated([10, 25, 50])
