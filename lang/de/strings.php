@@ -112,7 +112,7 @@ return [
         'banned_at' => 'Gesperrt',
         'banned_user' => 'Diese Person darf keine Server erstellen, ändern oder löschen.',
         'cannot_target' => 'Du kannst für diese Person kein Kontingent verwalten.',
-        'invalid_quota' => 'Gib eine ganze Zahl von 0 bis 4294967295 ein.',
+        'invalid_quota' => 'Gib eine ganze Zahl von 0 bis :max ein.',
         'egg_mode' => 'Egg-Zugriff',
         'egg_mode_help' => 'Ohne Auswahl gelten die Eggs aus den Plugin-Einstellungen. Hinzufügen kann Eggs einschließen, die dort fehlen. Entfernen nimmt diesem Benutzer Eggs weg. Ersetzen ignoriert die Plugin-Liste.',
         'node_mode' => 'Node-Zugriff',
