@@ -531,6 +531,9 @@ check('quota section on the admin user page', outcome(fn () => Livewire::actingA
 config()->set('pelican-provisioner', [...config('pelican-provisioner'), ...$default]);
 $userPage = Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]);
 check('the user page names the default with its units', str_contains($userPage->html(), '150% CPU, 1024 MiB memory, 4096 MiB disk.'), true);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => null]);
+$userPage = Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class]);
+check('the user page shows an empty server limit as no limit', str_contains($userPage->html(), 'No limit'), true);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 0]);
 $dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
     ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());

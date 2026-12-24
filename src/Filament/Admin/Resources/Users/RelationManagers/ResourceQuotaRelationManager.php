@@ -58,6 +58,7 @@ class ResourceQuotaRelationManager extends RelationManager
                 TextColumn::make('server_limit')
                     ->label(trans('pelican-provisioner::strings.server_limit'))
                     ->badge()
+                    ->placeholder(trans('pelican-provisioner::strings.no_limit'))
                     ->formatStateUsing(fn (?int $state): string => $state === null || $state === 0
                         ? trans('pelican-provisioner::strings.no_limit')
                         : (string) $state),
