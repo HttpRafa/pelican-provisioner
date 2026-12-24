@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Models\Server;
 use App\Models\User;
 use App\Services\Servers\ServerDeletionService;
+use Filament\Notifications\NotificationMailbox;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\RateLimiter;
 use PelicanProvisioner\Domain\ProvisioningException;
@@ -78,6 +79,31 @@ function outcome(callable $action): string
     }
 }
 
+/** @return list<string|null> The texts of the notifications sent while $action runs. */
+function notified(callable $action): array
+{
+    $mailbox = new class extends NotificationMailbox
+    {
+        /** @var list<string|null> */
+        public array $texts = [];
+
+        public function push(array $notification): void
+        {
+            $this->texts[] = $notification['body'] ?? null;
+        }
+    };
+    // A plain instance would be dropped with the scoped ones when a check changes the user.
+    app()->bind(NotificationMailbox::class, fn () => $mailbox);
+
+    try {
+        $action();
+    } finally {
+        app()->scoped(NotificationMailbox::class);
+    }
+
+    return $mailbox->texts;
+}
+
 /** @param list<array<string, mixed>> $rows */
 function create_server(string $name, int $eggId, int $cpu = 10, int $memory = 64, int $disk = 64, array $rows = []): Server
 {
@@ -117,6 +143,14 @@ function clear_rate_limits(): void
     foreach (User::query()->pluck('id') as $id) {
         RateLimiter::clear('pelican-provisioner:create:'.$id);
         RateLimiter::clear('pelican-provisioner:change:'.$id);
+    }
+}
+
+/** Resizing and deleting share this limit. */
+function use_up_changes(User $user): void
+{
+    foreach (range(1, 30) as $attempt) {
+        RateLimiter::hit('pelican-provisioner:change:'.$user->id, 600);
     }
 }
 
