@@ -420,7 +420,7 @@ final class ServerProvisioner
             $selected = $this->viableNodeIds($selected, $requested);
         }
 
-        $resolved = $this->allowlist->nodes($tagged, $grant->nodeMode, $selected);
+        $resolved = $this->withoutMaintenance($this->allowlist->nodes($tagged, $grant->nodeMode, $selected));
         $placement = $this->allowlist->placement($submittedNode, $resolved, $grant->nodeMode);
 
         if ($placement->rejected) {
@@ -475,6 +475,23 @@ final class ServerProvisioner
         }
 
         return $kept;
+    }
+
+    /**
+     * The panel's node selection ignores maintenance. A server placed there could not be resized or deleted by its owner until it ends.
+     *
+     * @param  list<int>  $ids
+     * @return list<int>
+     */
+    private function withoutMaintenance(array $ids): array
+    {
+        return Node::query()
+            ->whereIn('id', $ids)
+            ->where('maintenance_mode', false)
+            ->pluck('id')
+            ->map(fn (mixed $id): int => (int) $id)
+            ->values()
+            ->all();
     }
 
     private function assertNodeHasRoom(Server $server, ResourceAmounts $growth): void

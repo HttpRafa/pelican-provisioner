@@ -133,6 +133,9 @@ check('replace mode with a list allows only that list', $createOn('eo2', $allowe
 reset_state(['allowed_eggs' => (string) $allowedEgg]);
 check('without a node mode a submitted node is refused', $createOn('nn1', $allowedEgg, $publicNode), 'node_not_allowed');
 check('and the panel picks a tagged public node', [$createOn('nn2', $allowedEgg, null), $placedOn('nn2')], ['allowed', 'Public Tagged']);
+Node::query()->whereKey($publicNode)->update(['maintenance_mode' => true]);
+check('but not while it is in maintenance', [$createOn('nn3', $allowedEgg, null), $placedOn('nn3')], ['no_viable_node_found', null]);
+Node::query()->whereKey($publicNode)->update(['maintenance_mode' => false]);
 
 reset_state(['allowed_eggs' => (string) $allowedEgg]);
 $access(['node_mode' => 'additive', 'allowed_node_ids' => json_encode([$privateNode])]);
@@ -151,6 +154,15 @@ check('replace mode refuses the tagged node it left out', $createOn('no2', $allo
 
 as_user('alice');
 Filament::setCurrentPanel(Filament::getPanel('app'));
+$offered = function () use ($alice, $allowedEgg): array {
+    $page = Livewire::actingAs($alice)->test(CreateServerPage::class)->set('data.egg_id', $allowedEgg)->set('data.cpu', 10)->set('data.memory', 64)->set('data.disk', 64);
+
+    return array_keys((new ReflectionMethod($page->instance(), 'nodeOptions'))->invoke($page->instance(), 10, 64, 64));
+};
+Node::query()->whereKey($untaggedNode)->update(['maintenance_mode' => true]);
+check('a chosen node in maintenance is refused and not offered', [$createOn('nm1', $allowedEgg, $untaggedNode), $offered()], ['node_not_allowed', []]);
+Node::query()->whereKey($untaggedNode)->update(['maintenance_mode' => false]);
+check('and offered again afterwards', $offered(), [$untaggedNode]);
 $page = Livewire::actingAs($alice)->test(CreateServerPage::class)
     ->set('data.name', 'form-node')
     ->set('data.egg_id', $allowedEgg)

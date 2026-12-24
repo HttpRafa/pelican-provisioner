@@ -452,7 +452,7 @@ class CreateServerPage extends Page
             return [];
         }
 
-        return Node::query()->whereIn('id', $allowed)->orderBy('name')->pluck('name', 'id')->all();
+        return Node::query()->whereIn('id', $allowed)->where('maintenance_mode', false)->orderBy('name')->pluck('name', 'id')->all();
     }
 
     private function restrictsNodes(): bool
