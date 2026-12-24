@@ -271,7 +271,7 @@ class CreateServerPage extends Page
     {
         return TextInput::make($name)
             ->label(trans('pelican-provisioner::strings.'.$label))
-            ->helperText(trans('pelican-provisioner::strings.resource_help'))
+            ->helperText(fn (): string => trans('pelican-provisioner::strings.'.($this->isUnlimited($name) ? 'resource_help_unlimited' : 'resource_help')))
             ->required()
             ->integer()
             ->minValue(fn (): int => $this->bounds($name)['min'])
@@ -316,14 +316,18 @@ class CreateServerPage extends Page
         return ['min' => 1, 'max' => $maximum];
     }
 
+    private function isUnlimited(string $resource): bool
+    {
+        return $this->bounds($resource) === ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX];
+    }
+
     private function hint(string $resource, mixed $state): string
     {
-        $bounds = $this->bounds($resource);
-
-        if ($bounds['min'] === 0 && $bounds['max'] === ResourceAmounts::ABSOLUTE_MAX) {
+        if ($this->isUnlimited($resource)) {
             return trans('pelican-provisioner::strings.unlimited');
         }
 
+        $bounds = $this->bounds($resource);
         $typed = is_numeric($state) ? (int) $state : 0;
 
         return trans('pelican-provisioner::strings.widget.remaining', [

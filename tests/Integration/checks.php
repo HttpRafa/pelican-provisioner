@@ -578,6 +578,14 @@ $page->set('data.variables.'.$rowKey($page, 'TOGGLE_OFF').'.variable_value', tru
 $server = Server::query()->where('name', 'form-toggled')->first();
 check('a toggle switched on is stored as 1', $server ? stored_environment($server)['TOGGLE_OFF'] : null, '1');
 
+reset_state(['allowed_eggs' => $usableEggs]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['cpu' => 0]);
+$page = $openCreateForm($allowedEgg, 'form-unlimited')->set('data.cpu', 0);
+$unlimitedHelp = 'Your quota sets no limit here. 0 means unlimited.';
+check('only a field without a limit says that 0 means unlimited', [substr_count($page->html(), $unlimitedHelp), substr_count($page->html(), 'You can use at most what you have left.')], [1, 2]);
+$page->call('save');
+check('and 0 is accepted there', [$page->errors()->toArray(), Server::query()->where('name', 'form-unlimited')->first()?->cpu], [[], 0]);
+
 section('Resize form, used normally');
 
 reset_state(['allowed_eggs' => $usableEggs]);
