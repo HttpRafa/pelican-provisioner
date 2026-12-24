@@ -133,7 +133,7 @@ class ResourceQuotaRelationManager extends RelationManager
     private function banAction(): Action
     {
         return Action::make('ban')
-            ->label(trans('pelican-provisioner::strings.admin.ban'))
+            ->label(trans('pelican-provisioner::strings.admin.ban_user'))
             ->icon('tabler-ban')
             ->color('danger')
             ->visible(fn (): bool => $this->ban() === null && $this->canManageOwner('create', QuotaBan::class))

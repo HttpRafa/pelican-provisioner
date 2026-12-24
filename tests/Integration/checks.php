@@ -560,7 +560,7 @@ $entries = User::query()->findOrFail($bob->id)->activity()->where('event', 'user
 check('the owner sees an entry for the new and the changed quota', $entries->count(), 2);
 check('the change names the admin as actor', [$entries->last()?->actor_id, $entries->last()?->properties?->get('actor')], [$admin->id, 'admin']);
 check('with the old and new CPU', [(int) $entries->last()?->properties?->get('old_cpu'), (int) $entries->last()?->properties?->get('new_cpu')], [100, 150]);
-check('and a translated sentence with units', $entries->last()?->getLabel(), '<b>admin</b> changed the quota from 100% CPU, 1024 MiB memory, 2048 MiB disk, 1 servers to 150% CPU, 1024 MiB memory, 2048 MiB disk, 1 servers.');
+check('and a translated sentence with units', $entries->last()?->getLabel(), '<b>admin</b> changed the quota from 100% CPU, 1024 MiB memory, 2048 MiB disk, server limit 1 to 150% CPU, 1024 MiB memory, 2048 MiB disk, server limit 1.');
 $bobQuota->delete();
 check('deleting the override adds its own entry', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_removed')->count(), 1);
 check('and leaves the edit entries in place', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->count(), 2);

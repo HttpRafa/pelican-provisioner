@@ -104,7 +104,7 @@ class QuotaBanResource extends Resource
             ])
             ->toolbarActions([
                 CreateAction::make()
-                    ->label(trans('pelican-provisioner::strings.admin.ban'))
+                    ->label(trans('pelican-provisioner::strings.admin.ban_user'))
                     ->createAnother(false),
             ])
             ->emptyStateIcon('tabler-ban')
