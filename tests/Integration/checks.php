@@ -551,6 +551,16 @@ $ban = QuotaBan::query()->create(['user_id' => $bob->id]);
 check('the owner sees the ban', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_ban')->count(), $bansBefore + 1);
 $ban->delete();
 check('and the unban', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_unban')->count(), 1);
+$read = function (string $event, string $property): array {
+    $entry = ActivityLog::query()->where('event', $event)->latest('id')->firstOrFail();
+    return [$entry->properties->get($property), str_contains($entry->getLabel(), (string) $entry->properties->get($property)), $entry->isDirty()];
+};
+$bobQuota = ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 0, 'memory' => 1, 'disk' => 1, 'server_limit' => 1, 'egg_mode' => 'negative', 'allowed_egg_ids' => [$forbiddenEgg]]);
+check('an unlimited size reads as a word', $read('user:provisioner.quota', 'new_cpu'), ['unlimited', true, false]);
+check('access rules read as words too', $read('user:provisioner.quota_access', 'eggs'), ['Remove from the global list (1)', true, false]);
+ActivityLog::query()->create(['event' => 'user:provisioner.quota_access', 'ip' => '127.0.0.1', 'properties' => ['actor' => 'admin', 'eggs' => 'Rules of an older version', 'nodes' => 'Rules of an older version']]);
+check('an entry from an older version still shows its text', $read('user:provisioner.quota_access', 'eggs'), ['Rules of an older version', true, false]);
+$bobQuota->delete();
 auth()->forgetUser();
 ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 1, 'memory' => 1, 'disk' => 1, 'server_limit' => 1])->delete();
 check('a change without a signed-in user is credited to the system', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->latest('id')->first()?->properties?->get('actor'), 'system');

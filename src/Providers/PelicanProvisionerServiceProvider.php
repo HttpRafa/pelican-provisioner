@@ -9,6 +9,7 @@ use App\Enums\HeaderWidgetPosition;
 use App\Extensions\BackupAdapter\BackupAdapterService;
 use App\Filament\Admin\Resources\Users\UserResource;
 use App\Filament\App\Resources\Servers\Pages\ListServers;
+use App\Models\ActivityLog;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Databases\DatabaseManagementService;
@@ -25,6 +26,7 @@ use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
 use PelicanProvisioner\Observers\RecordQuotaBanHistory;
 use PelicanProvisioner\Observers\RecordQuotaHistory;
+use PelicanProvisioner\Observers\TranslateQuotaHistory;
 use PelicanProvisioner\Policies\QuotaBanPolicy;
 use PelicanProvisioner\Policies\ResourceQuotaPolicy;
 use PelicanProvisioner\Services\QuotaAccess;
@@ -71,6 +73,7 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
 
         ResourceQuota::observe(RecordQuotaHistory::class);
         QuotaBan::observe(RecordQuotaBanHistory::class);
+        ActivityLog::observe(TranslateQuotaHistory::class);
         $this->registerQuotaHistoryTranslations();
     }
 
