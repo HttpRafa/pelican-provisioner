@@ -16,6 +16,7 @@ use Filament\Schemas\Schema;
 use Filament\Support\Facades\FilamentView;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Route;
 use PelicanProvisioner\Domain\Grant;
 use PelicanProvisioner\Domain\ProvisioningException;
 use PelicanProvisioner\Domain\QuotaPolicy;
@@ -34,6 +35,12 @@ class ServerResourcePage extends ServerFormPage
     protected static string|\BackedEnum|null $navigationIcon = 'tabler-adjustments';
 
     protected static ?int $navigationSort = 20;
+
+    /** A link to a route that is missing, because the routes were cached while the plugin was disabled, would take every page with this menu down. */
+    public static function shouldRegisterNavigation(): bool
+    {
+        return Route::has(static::getRouteName()) && parent::shouldRegisterNavigation();
+    }
 
     public static function getNavigationLabel(): string
     {

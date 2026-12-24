@@ -18,6 +18,7 @@ use App\Models\User;
 use App\Services\Users\UserCreationService;
 use Dotenv\Dotenv;
 use Filament\Facades\Filament;
+use Filament\Pages\Page;
 use Filament\Panel;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
@@ -331,6 +332,39 @@ foreach ($routes->getRoutes() as $route) {
 $router->setRoutes($withoutCreatePage);
 check('the server list opens without the create page', $openServerList(), 'allowed');
 $router->setRoutes($routes);
+
+$menuEntries = [
+    'admin' => [QuotaBanResource::class => '.index', ResourceQuotaResource::class => '.index'],
+    'server' => [ServerResourcePage::class => ''],
+];
+$ownRoutes = [];
+foreach ($menuEntries as $id => $classes) {
+    foreach ($classes as $class => $suffix) {
+        $ownRoutes[] = (is_subclass_of($class, Page::class) ? $class::getRouteName(Filament::getPanel($id)) : $class::getRouteBaseName(Filament::getPanel($id))).$suffix;
+    }
+}
+$withoutPlugin = new ($routes::class)();
+foreach ($routes->getRoutes() as $route) {
+    if (!in_array($route->getName(), $ownRoutes, true)) {
+        $withoutPlugin->add($route);
+    }
+}
+$inMenu = function () use ($menuEntries): array {
+    $shown = [];
+    foreach ($menuEntries as $id => $classes) {
+        Filament::setCurrentPanel(Filament::getPanel($id));
+        foreach (array_keys($classes) as $class) {
+            $shown[] = $class::shouldRegisterNavigation();
+        }
+    }
+
+    return $shown;
+};
+check('the plugin is in the menus of the admin area and the server', $inMenu(), [true, true, true]);
+$router->setRoutes($withoutPlugin);
+check('but not while its routes are missing, which would take those pages down', $inMenu(), [false, false, false]);
+$router->setRoutes($routes);
+Filament::setCurrentPanel(Filament::getPanel('app'));
 
 section('Admin permissions');
 
