@@ -168,6 +168,11 @@ class CreateServerPage extends Page
                                 ->options(fn (Get $get): array => $this->nodeOptions($get('cpu'), $get('memory'), $get('disk')))
                                 ->visible(fn (): bool => $this->restrictsNodes())
                                 ->required(fn (): bool => $this->restrictsNodes())
+                                ->validationMessages([
+                                    'required' => fn (Get $get): ?string => $this->noNodeHasRoom($get('cpu'), $get('memory'), $get('disk'))
+                                        ? trans('pelican-provisioner::strings.notifications.no_viable_node_found')
+                                        : null,
+                                ])
                                 ->searchable()
                                 ->columnSpanFull(),
                         ]),
@@ -417,13 +422,9 @@ class CreateServerPage extends Page
             return [];
         }
 
-        try {
-            $requested = new ResourceAmounts(
-                ResourceAmountParser::parse($cpu),
-                ResourceAmountParser::parse($memory),
-                ResourceAmountParser::parse($disk),
-            );
-        } catch (InvalidResourceAmountException) {
+        $requested = $this->requestedAmounts($cpu, $memory, $disk);
+
+        if ($requested === null) {
             return [];
         }
 
@@ -453,6 +454,25 @@ class CreateServerPage extends Page
         }
 
         return Node::query()->whereIn('id', $allowed)->where('maintenance_mode', false)->orderBy('name')->pluck('name', 'id')->all();
+    }
+
+    /** The node list is also empty while a size is missing or invalid. That field then has its own message. */
+    private function noNodeHasRoom(mixed $cpu, mixed $memory, mixed $disk): bool
+    {
+        return $this->requestedAmounts($cpu, $memory, $disk) !== null && $this->nodeOptions($cpu, $memory, $disk) === [];
+    }
+
+    private function requestedAmounts(mixed $cpu, mixed $memory, mixed $disk): ?ResourceAmounts
+    {
+        try {
+            return new ResourceAmounts(
+                ResourceAmountParser::parse($cpu),
+                ResourceAmountParser::parse($memory),
+                ResourceAmountParser::parse($disk),
+            );
+        } catch (InvalidResourceAmountException) {
+            return null;
+        }
     }
 
     private function restrictsNodes(): bool

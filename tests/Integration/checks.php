@@ -180,6 +180,17 @@ $page = Livewire::actingAs($alice)->test(CreateServerPage::class)
     ->set('data.node_id', $untaggedNode)
     ->call('save');
 check('the create form places the server on the chosen node', $placedOn('form-node'), 'Public Untagged');
+$access(['node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$publicNode]), 'memory' => 100000]);
+$nodeError = fn (?int $memory): ?string => Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', 'form-full')
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', $memory)
+    ->set('data.disk', 64)
+    ->call('save')
+    ->errors()->toArray()['data.node_id'][0] ?? null;
+check('the form says when no node has room', $nodeError(50000), 'No node with free space is available. Ask an administrator.');
+check('and asks for a node when one has room or a size is missing', [$nodeError(64), $nodeError(null)], ['The node field is required.', 'The node field is required.']);
 $access(['node_mode' => null, 'allowed_node_ids' => null, 'egg_mode' => null, 'allowed_egg_ids' => null, 'allow_all_eggs' => false]);
 
 section('Creating: quota and rate limit');
