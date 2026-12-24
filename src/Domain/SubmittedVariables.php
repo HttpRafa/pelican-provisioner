@@ -6,7 +6,8 @@ namespace PelicanProvisioner\Domain;
 
 final class SubmittedVariables
 {
-    public const int MAX_ROWS = 100;
+    /** Far more than any real egg has. It only stops abuse. */
+    public const int MAX_ROWS = 1000;
 
     /**
      * A row without a value is a locked field the form did not submit, so the egg default applies.
