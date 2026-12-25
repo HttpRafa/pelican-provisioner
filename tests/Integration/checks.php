@@ -553,6 +553,13 @@ $manager->delete();
 app(PermissionRegistrar::class)->forgetCachedPermissions();
 as_user('admin');
 ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 0]);
+$userPage = fn (User $owner) => Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $owner, 'pageClass' => EditUser::class]);
+$editDialog = $userPage($alice)->mountTableAction('edit', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->getMountedActionModalHtml();
+check('the quota tab, its dialog and its empty table use the names of the Quotas page', [
+    ResourceQuotaRelationManager::getTitle($alice, EditUser::class),
+    str_contains($editDialog, 'Edit Quota'),
+    str_contains($userPage($bob)->html(), 'No Quotas'),
+], ['Quotas', true, true]);
 $dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
     ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());
 check('the quota dialog shows a server limit of 0 as no limit', str_contains($dialog->toHtml(), 'No limit'), true);

@@ -36,12 +36,18 @@ class ResourceQuotaRelationManager extends RelationManager
         return ResourceQuotaResource::canViewAny();
     }
 
+    public static function getTitle(Model $ownerRecord, string $pageClass): string
+    {
+        return trans_choice('pelican-provisioner::strings.user_resource_limits', 2);
+    }
+
     public function table(Table $table): Table
     {
         $suffix = config('panel.use_binary_prefix') ? ' MiB' : ' MB';
 
         return $table
-            ->heading(trans_choice('pelican-provisioner::strings.user_resource_limits', 2))
+            ->modelLabel(trans_choice('pelican-provisioner::strings.user_resource_limits', 1))
+            ->pluralModelLabel(trans_choice('pelican-provisioner::strings.user_resource_limits', 2))
             ->columns([
                 TextColumn::make('cpu')
                     ->label(trans('pelican-provisioner::strings.cpu'))
