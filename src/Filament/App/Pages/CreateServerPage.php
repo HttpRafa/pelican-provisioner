@@ -83,6 +83,10 @@ class CreateServerPage extends Page
 
     public static function canAccess(): bool
     {
+        if (config('panel.demo')) {
+            return false;
+        }
+
         $actor = user();
 
         return $actor instanceof User && app(QuotaAccess::class)->canOpen((int) $actor->id);
