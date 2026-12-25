@@ -1674,17 +1674,20 @@ check('and says nothing when only an unlimited quota is affected', [str_contains
 
 section('Quota history for the owner');
 
-reset_state();
+reset_state($default);
 as_user('admin');
 $bobQuota = ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 100, 'memory' => 1024, 'disk' => 2048, 'server_limit' => 1]);
 $bobQuota->forceFill(['cpu' => 150])->save();
 $entries = User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->orderBy('id')->get();
 check('the owner sees an entry for the new and the changed quota', $entries->count(), 2);
+$figures = fn (?ActivityLog $entry, string $side): array => array_map(fn (string $field): mixed => $entry?->properties?->get($side.'_'.$field), ['cpu', 'memory', 'disk', 'servers']);
+check('the new quota is compared with the default it replaces', $figures($entries->first(), 'old'), ['150%', '1024 MiB', '4096 MiB', '2']);
 check('the change names the admin as actor', [$entries->last()?->actor_id, $entries->last()?->properties?->get('actor')], [$admin->id, 'admin']);
 check('with the old and new CPU', [(int) $entries->last()?->properties?->get('old_cpu'), (int) $entries->last()?->properties?->get('new_cpu')], [100, 150]);
 check('and a translated sentence with units', $entries->last()?->getLabel(), '<b>admin</b> changed the quota from 100% CPU, 1024 MiB memory, 2048 MiB disk, server limit 1 to 150% CPU, 1024 MiB memory, 2048 MiB disk, server limit 1.');
 $bobQuota->delete();
 check('deleting the override adds its own entry', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_removed')->count(), 1);
+check('which names the default that applies again', $figures(User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_removed')->first(), 'new'), ['150%', '1024 MiB', '4096 MiB', '2']);
 check('and leaves the edit entries in place', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->count(), 2);
 $bansBefore = User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_ban')->count();
 $ban = QuotaBan::query()->create(['user_id' => $bob->id]);
