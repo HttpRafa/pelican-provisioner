@@ -389,6 +389,7 @@ final class ServerProvisioner
             $requested->cpu,
             $requested->memory,
             $requested->disk,
+            config('panel.use_binary_prefix') ? ' MiB' : ' MB',
         ), [
             'server_id' => $server->id,
             'user_id' => $actor->id,

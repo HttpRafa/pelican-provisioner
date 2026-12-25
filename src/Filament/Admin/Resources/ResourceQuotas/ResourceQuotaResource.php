@@ -24,6 +24,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -33,6 +34,7 @@ use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\PositiveId;
 use PelicanProvisioner\Domain\QuotaAllowlist;
+use PelicanProvisioner\Domain\QuotaHistory;
 use PelicanProvisioner\Domain\QuotaLimits;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\Admin\AdminAudience;
@@ -153,7 +155,7 @@ class ResourceQuotaResource extends Resource
                 CreateAction::make()->createAnother(false),
             ])
             ->emptyStateIcon('tabler-cube-plus')
-            ->emptyStateDescription(trans('pelican-provisioner::strings.admin.empty'))
+            ->emptyStateDescription(fn (HasTable $livewire): ?string => $livewire->hasTableSearch() ? null : trans('pelican-provisioner::strings.admin.empty'))
             ->defaultSort('id', 'desc')
             ->paginationMode(PaginationMode::Simple)
             ->paginated([10, 25, 50])
@@ -216,13 +218,20 @@ class ResourceQuotaResource extends Resource
                                 $usage = app(UsageQuery::class)->forOwner((int) $record->user_id);
                                 $suffix = self::suffix();
 
-                                return trans('pelican-provisioner::strings.admin.usage', [
+                                $text = trans('pelican-provisioner::strings.admin.usage', [
                                     'cpu' => $usage->cpu,
                                     'memory' => $usage->memory,
                                     'disk' => $usage->disk,
                                     'suffix' => $suffix,
                                     'servers' => $usage->servers,
                                 ]);
+                                $usedUp = array_keys(array_filter([
+                                    trans('pelican-provisioner::strings.cpu') => $record->cpu > 0 && $usage->unlimitedCpuServers > 0,
+                                    trans('pelican-provisioner::strings.memory') => $record->memory > 0 && $usage->unlimitedMemoryServers > 0,
+                                    trans('pelican-provisioner::strings.disk') => $record->disk > 0 && $usage->unlimitedDiskServers > 0,
+                                ]));
+
+                                return $usedUp === [] ? $text : $text.' '.trans('pelican-provisioner::strings.admin.usage_unlimited', ['resources' => implode(', ', $usedUp)]);
                             })
                             ->columnSpanFull(),
                     ]),
@@ -245,8 +254,23 @@ class ResourceQuotaResource extends Resource
                 ->formatStateUsing(fn (int $state): string => self::formatAmount($state, self::suffix())),
             TextEntry::make('server_limit')
                 ->label(trans('pelican-provisioner::strings.server_limit'))
-                ->placeholder(trans('pelican-provisioner::strings.no_limit')),
+                ->placeholder(trans('pelican-provisioner::strings.no_limit'))
+                ->formatStateUsing(fn (?int $state): string => $state === null || $state === 0
+                    ? trans('pelican-provisioner::strings.no_limit')
+                    : (string) $state),
+            TextEntry::make('egg_mode')
+                ->label(trans('pelican-provisioner::strings.admin.egg_mode'))
+                ->state(fn (ResourceQuota $record): mixed => self::accessTexts($record)['eggs']),
+            TextEntry::make('node_mode')
+                ->label(trans('pelican-provisioner::strings.admin.node_mode'))
+                ->state(fn (ResourceQuota $record): mixed => self::accessTexts($record)['nodes']),
         ]);
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function accessTexts(ResourceQuota $quota): array
+    {
+        return QuotaHistory::translate($quota->accessRules(), fn (string $key): string => trans('pelican-provisioner::strings.'.$key));
     }
 
     public static function getPages(): array

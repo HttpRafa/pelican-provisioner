@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\ProvisionerLog;
 use PelicanProvisioner\Domain\Quota;
 use PelicanProvisioner\Domain\QuotaHistory;
+use PelicanProvisioner\Domain\ServerHistory;
 
 it('records who changed a quota and the old and new limits', function () {
     $created = QuotaHistory::properties('ada', null, new Quota(0, 2048, 10240, 2));
@@ -26,23 +28,33 @@ it('records who changed a quota and the old and new limits', function () {
 });
 
 it('writes unlimited limits as unlimited, distinct from a quota that did not exist', function () {
-    $properties = QuotaHistory::properties('ada', new Quota(0, 0, 0, 0), new Quota(0, 0, 0, null), 'unbegrenzt');
+    $properties = QuotaHistory::properties('ada', new Quota(0, 0, 0, 0), new Quota(0, 0, 0, null), 'no limit');
     $created = QuotaHistory::properties('ada', null, new Quota(0, 0, 0, null));
 
-    expect($properties['old_cpu'])->toBe('unbegrenzt')
-        ->and($properties['old_servers'])->toBe('unbegrenzt')
-        ->and($properties['new_servers'])->toBe('unbegrenzt')
+    expect($properties['old_cpu'])->toBe('no limit')
+        ->and($properties['old_servers'])->toBe('no limit')
+        ->and($properties['new_servers'])->toBe('no limit')
         ->and($created['old_servers'])->toBe('—')
         ->and($created['new_servers'])->toBe('unlimited')
         ->and(QuotaHistory::properties('  <b>ada</b>  ', null, null)['actor'])->toBe('ada');
 });
 
+it('stores memory and disk with their unit, and leaves unlimited and missing limits without one', function () {
+    $properties = QuotaHistory::properties('ada', null, new Quota(100, 2048, 0, 2), suffix: ' MiB');
+
+    expect($properties['new_memory'])->toBe('2048 MiB')
+        ->and($properties['new_disk'])->toBe('unlimited')
+        ->and($properties['old_memory'])->toBe('—')
+        ->and($properties['new_cpu'])->toBe('100%')
+        ->and($properties['new_servers'])->toBe('2');
+});
+
 it('names the server, owner, egg, and size in the panel log', function () {
-    $created = ProvisionerLog::created('Survival', 'ada', 'Paper', 100, 2048, 10240);
+    $created = ProvisionerLog::created('Survival', 'ada', 'Paper', 100, 2048, 0, ' MiB');
     $denied = ProvisionerLog::denied('ada', 'resize', 'not_owner', 'Survival');
     $sync = ProvisionerLog::syncFailed('Survival', 'ada', 'HTTP 500');
 
-    expect($created)->toBe('Created server "Survival" for ada with the Paper egg (100% CPU, 2048 memory, 10240 disk).')
+    expect($created)->toBe('Created server "Survival" for ada with the Paper egg (100% CPU, 2048 MiB memory, unlimited disk).')
         ->and($denied)->toContain('ada')
         ->and($denied)->toContain('Survival')
         ->and($denied)->toContain('not_owner')
@@ -88,10 +100,69 @@ it('names a ban without pretending it changed the limits', function () {
 
 it('describes an access change with its own event and fields', function () {
     expect(QuotaHistory::ACCESS_EVENT)->toBe('user:provisioner.quota_access')
-        ->and(QuotaHistory::access('  <i>ada</i> ', 'Add to the global list (2)', 'Use the global rules'))->toBe([
+        ->and(QuotaHistory::access('  <i>ada</i> ', 'additive (2)', 'inherit'))->toBe([
             'actor' => 'ada',
-            'eggs' => 'Add to the global list (2)',
-            'nodes' => 'Use the global rules',
+            'eggs' => 'additive (2)',
+            'nodes' => 'inherit',
         ])
         ->and(array_intersect(QuotaHistory::LIMIT_FIELDS, QuotaHistory::ACCESS_FIELDS))->toBe([]);
+});
+
+it('sees no limits change between a server limit of null and 0', function () {
+    $quota = fn (int $cpu, ?int $servers): Quota => new Quota($cpu, 1, 1, $servers);
+
+    expect(QuotaHistory::limitsDiffer($quota(1, null), $quota(1, 0)))->toBeFalse()
+        ->and(QuotaHistory::limitsDiffer($quota(1, 0), $quota(1, null)))->toBeFalse()
+        ->and(QuotaHistory::limitsDiffer($quota(1, null), $quota(1, 1)))->toBeTrue()
+        ->and(QuotaHistory::limitsDiffer($quota(1, 2), $quota(1, 0)))->toBeTrue()
+        ->and(QuotaHistory::limitsDiffer($quota(1, null), $quota(0, 0)))->toBeTrue()
+        ->and(QuotaHistory::limitsDiffer(null, $quota(0, null)))->toBeTrue();
+});
+
+it('sees an access change only in what is in effect', function (array $before, array $after, bool $changed) {
+    expect(QuotaHistory::effectiveAccess(...$before) !== QuotaHistory::effectiveAccess(...$after))->toBe($changed);
+})->with([
+    'leftover list without a mode' => [[null, [1], false], [null, [], false], false],
+    'leftover switch without a mode' => [[null, [], true], [null, [], false], false],
+    'switch under add' => [[AccessMode::Additive, [1], true], [AccessMode::Additive, [1], false], false],
+    'switch under remove' => [[AccessMode::Negative, [1], false], [AccessMode::Negative, [1], true], false],
+    'list under all eggs' => [[AccessMode::Overwrite, [1], true], [AccessMode::Overwrite, [], true], false],
+    'order of a list' => [[AccessMode::Additive, [2, 1], false], [AccessMode::Additive, [1, 2], false], false],
+    'another egg, same count' => [[AccessMode::Additive, [1], false], [AccessMode::Additive, [2], false], true],
+    'list under remove' => [[AccessMode::Negative, [1], false], [AccessMode::Negative, [1, 2], false], true],
+    'list under replace' => [[AccessMode::Overwrite, [1], false], [AccessMode::Overwrite, [], false], true],
+    'switch under replace' => [[AccessMode::Overwrite, [1], false], [AccessMode::Overwrite, [1], true], true],
+    'mode set with an empty list' => [[null, [], false], [AccessMode::Additive, [], false], true],
+    'mode removed, list kept' => [[AccessMode::Negative, [1], false], [null, [1], false], true],
+    'add to remove' => [[AccessMode::Additive, [1], false], [AccessMode::Negative, [1], false], true],
+    'all eggs to add' => [[AccessMode::Overwrite, [1], true], [AccessMode::Additive, [1], true], true],
+]);
+
+it('stores access rules without a language', function () {
+    expect(QuotaHistory::rule(null, 3, true))->toBe('inherit')
+        ->and(QuotaHistory::rule(AccessMode::Overwrite, 0, true))->toBe('all_eggs')
+        ->and(QuotaHistory::rule(AccessMode::Overwrite, 0, false))->toBe('overwrite (0)')
+        ->and(QuotaHistory::rule(AccessMode::Negative, 2, true))->toBe('negative (2)');
+});
+
+it('translates the stored words when an entry is read, and nothing else', function () {
+    $strings = require dirname(__DIR__, 2).'/lang/en/strings.php';
+    $translate = fn (string $key): string => str_starts_with($key, 'admin.') ? $strings['admin'][substr($key, 6)] : $strings[$key];
+    $admin = $strings['admin'];
+
+    expect(QuotaHistory::translate(QuotaHistory::properties('unlimited', null, new Quota(100, 0, 512, null)), $translate))
+        ->toMatchArray(['actor' => 'unlimited', 'old_cpu' => '—', 'new_cpu' => '100%', 'new_memory' => $strings['history_unlimited'], 'new_disk' => '512'])
+        ->and(QuotaHistory::translate(['eggs' => 'inherit', 'nodes' => 'all_eggs'], $translate))->toBe(['eggs' => $admin['mode_inherit'], 'nodes' => $admin['all_eggs']]);
+
+    foreach (AccessMode::cases() as $mode) {
+        expect(QuotaHistory::translate(['eggs' => QuotaHistory::rule($mode, 2, false)], $translate)['eggs'])->toBe($admin['mode_'.$mode->value].' (2)');
+    }
+
+    $old = ['new_cpu' => 'no limit', 'eggs' => 'Add to the global list (2)', 'nodes' => 'Use the global rules'];
+    expect(QuotaHistory::translate($old, $translate))->toBe($old);
+});
+
+it('shows the sizes of a server entry with units and 0 as unlimited', function () {
+    expect(ServerHistory::readable(['egg_id' => 0, 'cpu' => 100, 'memory' => 0, 'disk' => 512, 'name' => 'x'], 'unlimited', ' MiB'))
+        ->toBe(['egg_id' => 0, 'cpu' => '100%', 'memory' => 'unlimited', 'disk' => '512 MiB', 'name' => 'x']);
 });
