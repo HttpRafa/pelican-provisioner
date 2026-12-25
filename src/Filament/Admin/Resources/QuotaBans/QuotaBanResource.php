@@ -6,6 +6,7 @@ namespace PelicanProvisioner\Filament\Admin\Resources\QuotaBans;
 
 use App\Enums\CustomizationKey;
 use App\Filament\Admin\Resources\Users\Pages\EditUser;
+use App\Filament\Components\Tables\Columns\DateTimeColumn;
 use App\Models\User;
 use Closure;
 use Filament\Actions\CreateAction;
@@ -15,13 +16,16 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Route;
 use PelicanProvisioner\Filament\Admin\AdminAudience;
 use PelicanProvisioner\Filament\Admin\Resources\QuotaBans\Pages\ManageQuotaBans;
 use PelicanProvisioner\Models\QuotaBan;
+use PelicanProvisioner\Providers\PelicanProvisionerServiceProvider;
 use Throwable;
 
 class QuotaBanResource extends Resource
@@ -29,6 +33,17 @@ class QuotaBanResource extends Resource
     protected static ?string $model = QuotaBan::class;
 
     protected static string|\BackedEnum|null $navigationIcon = 'tabler-ban';
+
+    public static function canAccess(): bool
+    {
+        return PelicanProvisionerServiceProvider::isLoaded() && parent::canAccess();
+    }
+
+    /** A link to a route that is missing, because the routes were cached while the plugin was disabled, would take every page with this menu down. */
+    public static function shouldRegisterNavigation(): bool
+    {
+        return Route::has(static::getRouteBaseName().'.index') && parent::shouldRegisterNavigation();
+    }
 
     public static function getNavigationLabel(): string
     {
@@ -89,9 +104,8 @@ class QuotaBanResource extends Resource
                     ->url(fn (QuotaBan $ban): ?string => $ban->user !== null && user()?->can('update', $ban->user)
                         ? EditUser::getUrl(['record' => $ban->user])
                         : null),
-                TextColumn::make('created_at')
+                DateTimeColumn::make('created_at')
                     ->label(trans('pelican-provisioner::strings.admin.banned_at'))
-                    ->dateTime()
                     ->sortable(),
             ])
             ->recordActions([
@@ -103,11 +117,11 @@ class QuotaBanResource extends Resource
             ])
             ->toolbarActions([
                 CreateAction::make()
-                    ->label(trans('pelican-provisioner::strings.admin.ban'))
+                    ->label(trans('pelican-provisioner::strings.admin.ban_user'))
                     ->createAnother(false),
             ])
             ->emptyStateIcon('tabler-ban')
-            ->emptyStateDescription(trans('pelican-provisioner::strings.admin.ban_empty'))
+            ->emptyStateDescription(fn (HasTable $livewire): ?string => $livewire->hasTableSearch() ? null : trans('pelican-provisioner::strings.admin.ban_empty'))
             ->defaultSort('id', 'desc')
             ->paginationMode(PaginationMode::Simple)
             ->paginated([10, 25, 50])

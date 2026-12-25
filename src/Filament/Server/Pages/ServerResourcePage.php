@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PelicanProvisioner\Filament\Server\Pages;
 
+use App\Enums\ServerState;
 use App\Filament\App\Resources\Servers\Pages\ListServers;
 use App\Filament\Server\Pages\ServerFormPage;
 use App\Models\Server;
@@ -16,8 +17,10 @@ use Filament\Schemas\Schema;
 use Filament\Support\Facades\FilamentView;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Route;
 use PelicanProvisioner\Domain\Grant;
 use PelicanProvisioner\Domain\ProvisioningException;
+use PelicanProvisioner\Domain\ProvisioningFailure;
 use PelicanProvisioner\Domain\QuotaPolicy;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\App\Widgets\QuotaOverview;
@@ -28,12 +31,23 @@ use PelicanProvisioner\Services\UsageQuery;
 
 /**
  * Only the owner can open this page. A Wings HTTP error after the row is saved is shown as a warning, because a missing server on the node used to become an unhandled 500. The form is filled with the three fields it edits, because the parent would send the whole server row to the browser.
+ *
+ * This page holds the only delete button owners have. If they may delete, it opens without the resize form when resizing is switched off, and after a failed install, which closes the panel's own server pages.
  */
 class ServerResourcePage extends ServerFormPage
 {
     protected static string|\BackedEnum|null $navigationIcon = 'tabler-adjustments';
 
     protected static ?int $navigationSort = 20;
+
+    // Not public, so it is gone with the request and the browser cannot set it.
+    private bool $dialogConfirmed = false;
+
+    /** A link to a route that is missing, because the routes were cached while the plugin was disabled, would take every page with this menu down. */
+    public static function shouldRegisterNavigation(): bool
+    {
+        return Route::has(static::getRouteName()) && parent::shouldRegisterNavigation();
+    }
 
     public static function getNavigationLabel(): string
     {
@@ -47,6 +61,10 @@ class ServerResourcePage extends ServerFormPage
 
     public static function canAccess(): bool
     {
+        if (config('panel.demo')) {
+            return false;
+        }
+
         $actor = user();
         $server = Filament::getTenant();
 
@@ -54,7 +72,10 @@ class ServerResourcePage extends ServerFormPage
             return false;
         }
 
-        if (!app(SettingsRepository::class)->current()->usersCanUpdate) {
+        $settings = app(SettingsRepository::class)->current();
+        $failedInstall = $server->isFailedInstall();
+
+        if (!$settings->usersCanDelete && ($failedInstall || !$settings->usersCanUpdate)) {
             return false;
         }
 
@@ -62,12 +83,26 @@ class ServerResourcePage extends ServerFormPage
             return false;
         }
 
+        if ($failedInstall) {
+            return ServerProvisioner::canBeDeleted($server);
+        }
+
         return parent::canAccess();
+    }
+
+    public function getSubheading(): ?string
+    {
+        return match ($this->getRecord()->status) {
+            ServerState::InstallFailed => trans('pelican-provisioner::strings.install_failed_help'),
+            ServerState::ReinstallFailed => trans('pelican-provisioner::strings.reinstall_failed_help'),
+            default => null,
+        };
     }
 
     public function form(Schema $schema): Schema
     {
         return parent::form($schema)
+            ->hidden(fn (): bool => !$this->canResize())
             ->columns([
                 'default' => 1,
                 'lg' => 3,
@@ -103,6 +138,7 @@ class ServerResourcePage extends ServerFormPage
             Action::make('save')
                 ->label(trans('filament-panels::resources/pages/edit-record.form.actions.save.label'))
                 ->action('save')
+                ->hidden(fn (): bool => !$this->canResize())
                 ->keyBindings(['mod+s'])
                 ->icon('tabler-device-floppy'),
             Action::make('delete_server')
@@ -126,11 +162,17 @@ class ServerResourcePage extends ServerFormPage
 
                     try {
                         $provisioner->delete($server);
-                    } catch (ProvisioningException) {
+                    } catch (ProvisioningException $exception) {
+                        $reason = match ($exception->failure) {
+                            ProvisioningFailure::Busy, ProvisioningFailure::RateLimited => $exception->failure->value,
+                            default => 'delete_failed',
+                        };
+
                         Notification::make()
                             ->title(trans('pelican-provisioner::strings.notifications.server_delete_error'))
-                            ->body(trans('pelican-provisioner::strings.notifications.delete_failed'))
+                            ->body(trans('pelican-provisioner::strings.notifications.'.$reason))
                             ->danger()
+                            ->persistent()
                             ->send();
 
                         return null;
@@ -152,8 +194,21 @@ class ServerResourcePage extends ServerFormPage
         ];
     }
 
+    /** Filament calls this when a dialog is confirmed, even if its action is not available any more and does not run. */
+    public function callMountedAction(array $arguments = []): mixed
+    {
+        $this->dialogConfirmed = true;
+
+        return parent::callMountedAction($arguments);
+    }
+
     public function save(): void
     {
+        // The delete dialog is inside the element that submits this form, so confirming it also calls save() in the same request. That answered a finished delete with a 404, and saved the typed values after a refused one.
+        if ($this->dialogConfirmed) {
+            return;
+        }
+
         $data = $this->form->getState();
 
         try {
@@ -190,6 +245,11 @@ class ServerResourcePage extends ServerFormPage
         $this->redirect($url, navigate: FilamentView::hasSpaMode($url));
     }
 
+    private function canResize(): bool
+    {
+        return app(SettingsRepository::class)->current()->usersCanUpdate && !$this->getRecord()->isFailedInstall();
+    }
+
     private function resourceField(string $name, string $suffix): TextInput
     {
         return TextInput::make($name)
@@ -203,26 +263,26 @@ class ServerResourcePage extends ServerFormPage
             ->hint(function ($state) use ($name, $suffix): string {
                 $bounds = $this->bounds($name);
 
-                if ($bounds['min'] === 0 && $bounds['max'] === ResourceAmounts::ABSOLUTE_MAX) {
+                if ($bounds['min'] === 0) {
                     return trans('pelican-provisioner::strings.unlimited');
                 }
 
                 $typed = is_numeric($state) ? (int) $state : 0;
 
                 return trans('pelican-provisioner::strings.widget.remaining', [
-                    'amount' => max(0, $bounds['max'] - $typed).$suffix,
+                    'amount' => max(0, $bounds['share'] - $typed).($name === 'cpu' ? '' : ' ').$suffix,
                 ]);
             });
     }
 
-    /** @return array{min: int, max: int} */
+    /** @return array{min: int, max: int, share: int} */
     private function bounds(string $resource): array
     {
         $server = $this->getRecord();
         $quota = app(QuotaAccess::class)->grant((int) $server->owner_id);
 
         if (!$quota instanceof Grant) {
-            return ['min' => 1, 'max' => 0];
+            return ['min' => 1, 'max' => 0, 'share' => 0];
         }
 
         $usage = app(UsageQuery::class)->forOwner((int) $server->owner_id, true)->without(
@@ -243,20 +303,22 @@ class ServerResourcePage extends ServerFormPage
             'memory' => $usage->unlimitedMemoryServers,
             default => $usage->unlimitedDiskServers,
         };
-        $maximum = app(QuotaPolicy::class)->maximum($limit, $used, $unlimited);
-
-        if ($maximum === null) {
-            return ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX];
-        }
-
         $current = match ($resource) {
             'cpu' => (int) $server->cpu,
             'memory' => (int) $server->memory,
             default => (int) $server->disk,
         };
 
-        // Keeping or reducing the current size stays possible when the quota is already spent.
-        return ['min' => 1, 'max' => max($maximum, $current)];
+        $policy = app(QuotaPolicy::class);
+        $maximum = $policy->resizeMaximum($limit, $used, $unlimited, $current);
+        $share = $policy->resizeShare($limit, $used, $unlimited, $current);
+
+        // Keeping or reducing a size from before ABSOLUTE_MAX was lowered stays possible too.
+        if ($maximum === null || $share === null) {
+            return ['min' => 0, 'max' => max(ResourceAmounts::ABSOLUTE_MAX, $current), 'share' => ResourceAmounts::ABSOLUTE_MAX];
+        }
+
+        return ['min' => 1, 'max' => $maximum, 'share' => $share];
     }
 
     private function memorySuffix(): string

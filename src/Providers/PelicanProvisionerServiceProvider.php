@@ -9,12 +9,15 @@ use App\Enums\HeaderWidgetPosition;
 use App\Extensions\BackupAdapter\BackupAdapterService;
 use App\Filament\Admin\Resources\Users\UserResource;
 use App\Filament\App\Resources\Servers\Pages\ListServers;
+use App\Models\ActivityLog;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Databases\DatabaseManagementService;
+use App\Services\Servers\ServerCreationService;
 use App\Services\Servers\ServerDeletionService;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Translation\Translator;
@@ -25,15 +28,18 @@ use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
 use PelicanProvisioner\Observers\RecordQuotaBanHistory;
 use PelicanProvisioner\Observers\RecordQuotaHistory;
+use PelicanProvisioner\Observers\TranslateQuotaHistory;
 use PelicanProvisioner\Policies\QuotaBanPolicy;
 use PelicanProvisioner\Policies\ResourceQuotaPolicy;
+use PelicanProvisioner\Services\PlacementLock;
+use PelicanProvisioner\Services\PlacingDaemonServerRepository;
 use PelicanProvisioner\Services\QuotaAccess;
 use PelicanProvisioner\Services\ServerProvisioner;
 use PelicanProvisioner\Services\StrictDaemonServerRepository;
 use PelicanProvisioner\Services\UsageQuery;
 
 /**
- * Usage and access are scoped so Octane does not keep them for the next request. The policy is registered here because the panel does not discover plugin policies on its own. Only this plugin's provisioner gets the strict node client, so deleting a server from the admin area behaves as it always did.
+ * Usage and access are scoped so Octane does not keep them for the next request. The policy is registered here because the panel does not discover plugin policies on its own. Only this plugin's provisioner gets its own node clients, so creating or deleting a server from the admin area behaves as it always did.
  */
 class PelicanProvisionerServiceProvider extends ServiceProvider
 {
@@ -41,6 +47,13 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
     {
         $this->app->scoped(UsageQuery::class);
         $this->app->scoped(QuotaAccess::class);
+        // The provisioner and its node client must share one instance, because one takes the lock and the other gives it back.
+        $this->app->scoped(PlacementLock::class);
+        $this->app->when(ServerProvisioner::class)
+            ->needs(ServerCreationService::class)
+            ->give(fn (Container $app): ServerCreationService => $app->make(ServerCreationService::class, [
+                'daemonServerRepository' => $app->make(PlacingDaemonServerRepository::class),
+            ]));
         $this->app->when(ServerProvisioner::class)
             ->needs(ServerDeletionService::class)
             ->give(fn (Container $app): ServerDeletionService => new ServerDeletionService(
@@ -71,7 +84,16 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
 
         ResourceQuota::observe(RecordQuotaHistory::class);
         QuotaBan::observe(RecordQuotaBanHistory::class);
+        ActivityLog::observe(TranslateQuotaHistory::class);
         $this->registerQuotaHistoryTranslations();
+    }
+
+    /**
+     * The panel's component cache keeps this plugin's pages reachable after the plugin was disabled, until the panel starts again. A disabled plugin is still autoloaded, but its provider is not registered.
+     */
+    public static function isLoaded(): bool
+    {
+        return app()->providerIsLoaded(self::class);
     }
 
     private function registerQuotaHistoryTranslations(): void
@@ -82,24 +104,8 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
             return;
         }
 
-        foreach (['en', 'de'] as $locale) {
-            $path = dirname(__DIR__, 2)."/lang/{$locale}/activity.php";
-            $lines = is_file($path) ? require $path : null;
-
-            if (!is_array($lines)) {
-                continue;
-            }
-
-            $translator->load('*', 'activity', $locale);
-            $flat = [];
-
-            foreach ($lines as $key => $line) {
-                if (is_string($key) && is_string($line)) {
-                    $flat['activity.'.$key] = $line;
-                }
-            }
-
-            $translator->addLines($flat, $locale);
-        }
+        $lines = require dirname(__DIR__, 2).'/lang/en/activity.php';
+        $translator->load('*', 'activity', 'en');
+        $translator->addLines(Arr::prependKeysWith($lines, 'activity.'), 'en');
     }
 }

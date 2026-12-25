@@ -21,21 +21,26 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Route;
 use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\PositiveId;
 use PelicanProvisioner\Domain\QuotaAllowlist;
+use PelicanProvisioner\Domain\QuotaHistory;
 use PelicanProvisioner\Domain\QuotaLimits;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\Admin\AdminAudience;
 use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\Pages\ManageResourceQuotas;
 use PelicanProvisioner\Models\ResourceQuota;
+use PelicanProvisioner\Providers\PelicanProvisionerServiceProvider;
 use PelicanProvisioner\Services\UsageQuery;
 use Throwable;
 
@@ -44,6 +49,17 @@ class ResourceQuotaResource extends Resource
     protected static ?string $model = ResourceQuota::class;
 
     protected static string|\BackedEnum|null $navigationIcon = 'tabler-cube-plus';
+
+    public static function canAccess(): bool
+    {
+        return PelicanProvisionerServiceProvider::isLoaded() && parent::canAccess();
+    }
+
+    /** A link to a route that is missing, because the routes were cached while the plugin was disabled, would take every page with this menu down. */
+    public static function shouldRegisterNavigation(): bool
+    {
+        return Route::has(static::getRouteBaseName().'.index') && parent::shouldRegisterNavigation();
+    }
 
     public static function getNavigationLabel(): string
     {
@@ -139,7 +155,7 @@ class ResourceQuotaResource extends Resource
                 CreateAction::make()->createAnother(false),
             ])
             ->emptyStateIcon('tabler-cube-plus')
-            ->emptyStateDescription(trans('pelican-provisioner::strings.admin.empty'))
+            ->emptyStateDescription(fn (HasTable $livewire): ?string => $livewire->hasTableSearch() ? null : trans('pelican-provisioner::strings.admin.empty'))
             ->defaultSort('id', 'desc')
             ->paginationMode(PaginationMode::Simple)
             ->paginated([10, 25, 50])
@@ -187,8 +203,9 @@ class ResourceQuotaResource extends Resource
                             ->integer()
                             ->required()
                             ->minValue(0)
-                            ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
-                            ->rules([self::amountRule()]),
+                            ->maxValue(self::amountMaximum('server_limit'))
+                            ->rules([self::amountRule()])
+                            ->formatStateUsing(self::serverLimitState()),
                         ...self::allowlistFields(),
                         TextEntry::make('current_usage')
                             ->label(trans('pelican-provisioner::strings.admin.usage_heading'))
@@ -201,13 +218,20 @@ class ResourceQuotaResource extends Resource
                                 $usage = app(UsageQuery::class)->forOwner((int) $record->user_id);
                                 $suffix = self::suffix();
 
-                                return trans('pelican-provisioner::strings.admin.usage', [
+                                $text = trans('pelican-provisioner::strings.admin.usage', [
                                     'cpu' => $usage->cpu,
                                     'memory' => $usage->memory,
                                     'disk' => $usage->disk,
                                     'suffix' => $suffix,
                                     'servers' => $usage->servers,
                                 ]);
+                                $usedUp = array_keys(array_filter([
+                                    trans('pelican-provisioner::strings.cpu') => $record->cpu > 0 && $usage->unlimitedCpuServers > 0,
+                                    trans('pelican-provisioner::strings.memory') => $record->memory > 0 && $usage->unlimitedMemoryServers > 0,
+                                    trans('pelican-provisioner::strings.disk') => $record->disk > 0 && $usage->unlimitedDiskServers > 0,
+                                ]));
+
+                                return $usedUp === [] ? $text : $text.' '.trans('pelican-provisioner::strings.admin.usage_unlimited', ['resources' => implode(', ', $usedUp)]);
                             })
                             ->columnSpanFull(),
                     ]),
@@ -230,8 +254,23 @@ class ResourceQuotaResource extends Resource
                 ->formatStateUsing(fn (int $state): string => self::formatAmount($state, self::suffix())),
             TextEntry::make('server_limit')
                 ->label(trans('pelican-provisioner::strings.server_limit'))
-                ->placeholder(trans('pelican-provisioner::strings.no_limit')),
+                ->placeholder(trans('pelican-provisioner::strings.no_limit'))
+                ->formatStateUsing(fn (?int $state): string => $state === null || $state === 0
+                    ? trans('pelican-provisioner::strings.no_limit')
+                    : (string) $state),
+            TextEntry::make('egg_mode')
+                ->label(trans('pelican-provisioner::strings.admin.egg_mode'))
+                ->state(fn (ResourceQuota $record): mixed => self::accessTexts($record)['eggs']),
+            TextEntry::make('node_mode')
+                ->label(trans('pelican-provisioner::strings.admin.node_mode'))
+                ->state(fn (ResourceQuota $record): mixed => self::accessTexts($record)['nodes']),
         ]);
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function accessTexts(ResourceQuota $quota): array
+    {
+        return QuotaHistory::translate($quota->accessRules(), fn (string $key): string => trans('pelican-provisioner::strings.'.$key));
     }
 
     public static function getPages(): array
@@ -266,6 +305,7 @@ class ResourceQuotaResource extends Resource
                 ->preload(false)
                 ->visible(fn (Get $get): bool => self::showsSelection($get('egg_mode'), (bool) $get('allow_all_eggs')))
                 ->rules([self::idListRule()])
+                ->formatStateUsing(fn (mixed $state): array => self::existingIds(Egg::query(), $state))
                 ->dehydrateStateUsing(fn (mixed $state, Get $get): ?array => self::selectionForStorage($state, $get('egg_mode'), (bool) $get('allow_all_eggs')))
                 ->columnSpanFull(),
             Toggle::make('allow_all_eggs')
@@ -276,16 +316,30 @@ class ResourceQuotaResource extends Resource
                 ->visible(fn (Get $get): bool => AccessMode::parse($get('egg_mode')) === AccessMode::Overwrite)
                 ->dehydrateStateUsing(fn (mixed $state, Get $get): bool => AccessMode::parse($get('egg_mode')) === AccessMode::Overwrite && (bool) $state)
                 ->columnSpanFull(),
-            self::modeField('node_mode', 'admin.node_mode', 'admin.node_mode_help'),
+            // Leaving out only the hidden nodes would not be enough. Changing the mode alone can turn a removed node into an added one.
+            self::modeField('node_mode', 'admin.node_mode', 'admin.node_mode_help')
+                ->disabled(fn (?ResourceQuota $record): bool => self::namesForeignNode($record))
+                // Older versions kept the list when the mode was removed. It has no effect, and may name nodes this administrator cannot see.
+                ->afterStateHydrated(function (mixed $state, Set $set): void {
+                    if (AccessMode::parse($state) === null) {
+                        $set('allowed_node_ids', []);
+                    }
+                }),
             Select::make('allowed_node_ids')
                 ->label(trans('pelican-provisioner::strings.admin.nodes'))
-                ->helperText(trans('pelican-provisioner::strings.admin.nodes_help'))
+                ->helperText(fn (?ResourceQuota $record): string => self::namesForeignNode($record)
+                    ? trans('pelican-provisioner::strings.admin.nodes_locked')
+                    : trans('pelican-provisioner::strings.admin.nodes_help'))
                 ->options(fn (): array => self::nodeOptions())
+                ->disabled(fn (?ResourceQuota $record): bool => self::namesForeignNode($record))
+                // A locked list holds nodes that are not among the options. It is not saved, so it must not block the other fields either.
+                ->validatedWhenNotDehydrated(false)
                 ->multiple()
                 ->searchable()
                 ->preload(false)
                 ->visible(fn (Get $get): bool => AccessMode::parse($get('node_mode')) !== null)
                 ->rules([self::idListRule()])
+                ->formatStateUsing(fn (mixed $state): array => self::existingIds(Node::query(), $state))
                 ->dehydrateStateUsing(fn (mixed $state, Get $get): ?array => self::selectionForStorage($state, $get('node_mode'), false))
                 ->columnSpanFull(),
         ];
@@ -325,6 +379,24 @@ class ResourceQuotaResource extends Resource
         return QuotaAllowlist::ids($state);
     }
 
+    /**
+     * One id that is no longer an option would make the form refuse the whole selection. Pass a query for every row, not only the offered ones, so an id this administrator cannot see is kept.
+     *
+     * @return list<int>
+     */
+    private static function existingIds(Builder $query, mixed $ids): array
+    {
+        $ids = QuotaAllowlist::ids($ids);
+
+        return array_values(array_intersect($ids, $query->whereIn('id', $ids)->pluck('id')->all()));
+    }
+
+    /** An amount saved before ABSOLUTE_MAX was lowered may stay, or nothing else on that quota could be edited. */
+    public static function amountMaximum(string $name): Closure
+    {
+        return fn (?ResourceQuota $record): int => max(ResourceAmounts::ABSOLUTE_MAX, (int) $record?->getAttribute($name));
+    }
+
     public static function amountRule(): Closure
     {
         // Filament evaluates a rule closure while building validation. The inner closure is the Laravel rule, which receives $attribute itself.
@@ -332,9 +404,15 @@ class ResourceQuotaResource extends Resource
             try {
                 QuotaLimits::parse($value);
             } catch (InvalidResourceAmountException) {
-                $fail(trans('pelican-provisioner::strings.admin.invalid_quota'));
+                $fail(trans('pelican-provisioner::strings.admin.invalid_quota', ['max' => ResourceAmounts::ABSOLUTE_MAX]));
             }
         };
+    }
+
+    /** A copied quota can have no server limit at all. That means the same as 0, but the required field would refuse it. */
+    public static function serverLimitState(): Closure
+    {
+        return fn (mixed $state, string $operation): mixed => $operation === 'create' ? $state : $state ?? 0;
     }
 
     private static function modeRule(): Closure
@@ -379,10 +457,22 @@ class ResourceQuotaResource extends Resource
         return Egg::query()->orderBy('name')->pluck('name', 'id')->all();
     }
 
-    /** @return array<int|string, string> */
+    /**
+     * A role can limit an administrator to some nodes. The rest of the panel only offers them those.
+     *
+     * @return array<int|string, string>
+     */
     private static function nodeOptions(): array
     {
-        return Node::query()->orderBy('name')->pluck('name', 'id')->all();
+        return user()?->accessibleNodes()->orderBy('name')->pluck('name', 'id')->all() ?? [];
+    }
+
+    /** Whether the override names an existing node that the current administrator may not use. */
+    private static function namesForeignNode(?ResourceQuota $record): bool
+    {
+        $actor = user();
+
+        return $record !== null && $actor instanceof User && $record->namesNodeHiddenFrom($actor);
     }
 
     private static function quotaField(string $name, string $suffix): TextInput
@@ -393,7 +483,7 @@ class ResourceQuotaResource extends Resource
             ->required()
             ->integer()
             ->minValue(0)
-            ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
+            ->maxValue(self::amountMaximum($name))
             ->rules([self::amountRule()])
             ->suffix($suffix);
     }
