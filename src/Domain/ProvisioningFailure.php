@@ -14,6 +14,7 @@ enum ProvisioningFailure: string
     case NoAllocation = 'no_viable_allocation_found';
     case NodeFull = 'node_full';
     case Variables = 'invalid_variables';
+    case FixedVariables = 'invalid_fixed_variables';
     case Busy = 'busy';
     case RateLimited = 'rate_limited';
     case InvalidSettings = 'invalid_settings';

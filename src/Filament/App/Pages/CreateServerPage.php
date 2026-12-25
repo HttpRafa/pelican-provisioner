@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PelicanProvisioner\Filament\App\Pages;
 
+use App\Enums\StartupVariableType;
 use App\Filament\Components\Forms\Fields\StartupVariable;
 use App\Filament\Server\Pages\Console;
 use App\Models\Egg;
@@ -35,6 +36,7 @@ use PelicanProvisioner\Domain\Grant;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\PositiveId;
 use PelicanProvisioner\Domain\ProvisioningException;
+use PelicanProvisioner\Domain\ProvisioningFailure;
 use PelicanProvisioner\Domain\QuotaAllowlist;
 use PelicanProvisioner\Domain\QuotaPolicy;
 use PelicanProvisioner\Domain\ResourceAmountParser;
@@ -128,7 +130,7 @@ class CreateServerPage extends Page
                                 ->prefixIcon('tabler-egg')
                                 ->options(fn (): array => $this->eggOptions())
                                 ->placeholder(fn (): string => $this->eggOptions() === []
-                                    ? trans('pelican-provisioner::strings.no_eggs')
+                                    ? trans('pelican-provisioner::strings.'.(app(SettingsRepository::class)->current()->createUsable ? 'no_eggs' : 'notifications.invalid_settings'))
                                     : trans('pelican-provisioner::strings.select_egg'))
                                 ->required()
                                 ->searchable()
@@ -168,6 +170,11 @@ class CreateServerPage extends Page
                                 ->options(fn (Get $get): array => $this->nodeOptions($get('cpu'), $get('memory'), $get('disk')))
                                 ->visible(fn (): bool => $this->restrictsNodes())
                                 ->required(fn (): bool => $this->restrictsNodes())
+                                ->validationMessages([
+                                    'required' => fn (Get $get): ?string => $this->noNodeHasRoom($get('cpu'), $get('memory'), $get('disk'))
+                                        ? trans('pelican-provisioner::strings.notifications.no_viable_node_found')
+                                        : null,
+                                ])
                                 ->searchable()
                                 ->columnSpanFull(),
                         ]),
@@ -198,6 +205,8 @@ class CreateServerPage extends Page
                                         ->variableDefault(fn (Get $get): ?string => $this->trustedVariable($get)?->default_value)
                                         ->variableRules(fn (Get $get): array => $this->trustedVariable($get)?->rules ?? [])
                                         ->disabled(fn (Get $get): bool => !$this->trustedVariable($get)?->user_editable)
+                                        // The user cannot correct a locked value. The service checks it and says that an administrator has to.
+                                        ->validatedWhenNotDehydrated(false)
                                         // The field's number cast turns what was typed into a float, which cannot hold a long ID exactly.
                                         ->dehydrateStateUsing(fn (StartupVariable $component): mixed => $component->getRawState()),
                                 ]),
@@ -219,9 +228,14 @@ class CreateServerPage extends Page
 
     public function save(): void
     {
-        $data = $this->form->getState();
-
         try {
+            // The egg list is empty then, so the form's own validation would blame the chosen egg.
+            if (!app(SettingsRepository::class)->current()->createUsable) {
+                throw new ProvisioningException(ProvisioningFailure::InvalidSettings);
+            }
+
+            $data = $this->form->getState();
+
             $server = app(ServerProvisioner::class)->create(
                 name: $data['name'] ?? null,
                 eggId: $data['egg_id'] ?? null,
@@ -235,7 +249,10 @@ class CreateServerPage extends Page
             $url = Console::getUrl(panel: 'server', tenant: $server);
             $this->redirect($url, navigate: FilamentView::hasSpaMode($url));
         } catch (ProvisioningException $exception) {
-            $body = trans('pelican-provisioner::strings.notifications.'.$exception->failure->value);
+            $text = $exception->failure === ProvisioningFailure::NoAllocation && $this->restrictsNodes()
+                ? 'node_without_port'
+                : $exception->failure->value;
+            $body = trans('pelican-provisioner::strings.notifications.'.$text);
 
             if ($exception->failure->value === 'invalid_variables' && filled($exception->detail)) {
                 $body .= ' '.$exception->detail;
@@ -259,7 +276,7 @@ class CreateServerPage extends Page
     {
         return TextInput::make($name)
             ->label(trans('pelican-provisioner::strings.'.$label))
-            ->helperText(trans('pelican-provisioner::strings.resource_help'))
+            ->helperText(fn (): string => trans('pelican-provisioner::strings.'.($this->isUnlimited($name) ? 'resource_help_unlimited' : 'resource_help')))
             ->required()
             ->integer()
             ->minValue(fn (): int => $this->bounds($name)['min'])
@@ -304,14 +321,18 @@ class CreateServerPage extends Page
         return ['min' => 1, 'max' => $maximum];
     }
 
+    private function isUnlimited(string $resource): bool
+    {
+        return $this->bounds($resource) === ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX];
+    }
+
     private function hint(string $resource, mixed $state): string
     {
-        $bounds = $this->bounds($resource);
-
-        if ($bounds['min'] === 0 && $bounds['max'] === ResourceAmounts::ABSOLUTE_MAX) {
+        if ($this->isUnlimited($resource)) {
             return trans('pelican-provisioner::strings.unlimited');
         }
 
+        $bounds = $this->bounds($resource);
         $typed = is_numeric($state) ? (int) $state : 0;
 
         return trans('pelican-provisioner::strings.widget.remaining', [
@@ -370,16 +391,27 @@ class CreateServerPage extends Page
         $this->eggOptionCache = $options;
     }
 
-    /** @return list<array{env_variable: string, variable_value: string|null}> */
+    /** @return list<array{env_variable: string, variable_value: int|string|null}> */
     private function variableState(mixed $eggId): array
     {
         return array_values(array_map(
             fn (EggVariable $variable): array => [
                 'env_variable' => $variable->env_variable,
-                'variable_value' => $variable->default_value,
+                'variable_value' => $this->initialValue($variable),
             ],
             $this->trustedVariables($eggId),
         ));
+    }
+
+    /** Rows set this way skip the field's state casts, and a toggle shows every non-empty string as on, including "0". */
+    private function initialValue(EggVariable $variable): int|string|null
+    {
+        $default = $variable->default_value;
+        $type = StartupVariable::make('variable_value')->variableRules($variable->rules)->getType();
+
+        return $type === StartupVariableType::Toggle && filled($default)
+            ? (int) filter_var($default, FILTER_VALIDATE_BOOLEAN)
+            : $default;
     }
 
     private function trustedVariable(Get $get): ?EggVariable
@@ -417,13 +449,9 @@ class CreateServerPage extends Page
             return [];
         }
 
-        try {
-            $requested = new ResourceAmounts(
-                ResourceAmountParser::parse($cpu),
-                ResourceAmountParser::parse($memory),
-                ResourceAmountParser::parse($disk),
-            );
-        } catch (InvalidResourceAmountException) {
+        $requested = $this->requestedAmounts($cpu, $memory, $disk);
+
+        if ($requested === null) {
             return [];
         }
 
@@ -452,7 +480,26 @@ class CreateServerPage extends Page
             return [];
         }
 
-        return Node::query()->whereIn('id', $allowed)->orderBy('name')->pluck('name', 'id')->all();
+        return Node::query()->whereIn('id', $allowed)->where('maintenance_mode', false)->orderBy('name')->pluck('name', 'id')->all();
+    }
+
+    /** The node list is also empty while a size is missing or invalid. That field then has its own message. */
+    private function noNodeHasRoom(mixed $cpu, mixed $memory, mixed $disk): bool
+    {
+        return $this->requestedAmounts($cpu, $memory, $disk) !== null && $this->nodeOptions($cpu, $memory, $disk) === [];
+    }
+
+    private function requestedAmounts(mixed $cpu, mixed $memory, mixed $disk): ?ResourceAmounts
+    {
+        try {
+            return new ResourceAmounts(
+                ResourceAmountParser::parse($cpu),
+                ResourceAmountParser::parse($memory),
+                ResourceAmountParser::parse($disk),
+            );
+        } catch (InvalidResourceAmountException) {
+            return null;
+        }
     }
 
     private function restrictsNodes(): bool
