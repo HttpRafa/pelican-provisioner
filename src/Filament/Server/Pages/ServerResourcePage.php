@@ -210,19 +210,19 @@ class ServerResourcePage extends ServerFormPage
                 $typed = is_numeric($state) ? (int) $state : 0;
 
                 return trans('pelican-provisioner::strings.widget.remaining', [
-                    'amount' => max(0, $bounds['max'] - $typed).$suffix,
+                    'amount' => max(0, $bounds['share'] - $typed).($name === 'cpu' ? '' : ' ').$suffix,
                 ]);
             });
     }
 
-    /** @return array{min: int, max: int} */
+    /** @return array{min: int, max: int, share: int} */
     private function bounds(string $resource): array
     {
         $server = $this->getRecord();
         $quota = app(QuotaAccess::class)->grant((int) $server->owner_id);
 
         if (!$quota instanceof Grant) {
-            return ['min' => 1, 'max' => 0];
+            return ['min' => 1, 'max' => 0, 'share' => 0];
         }
 
         $usage = app(UsageQuery::class)->forOwner((int) $server->owner_id, true)->without(
@@ -243,20 +243,21 @@ class ServerResourcePage extends ServerFormPage
             'memory' => $usage->unlimitedMemoryServers,
             default => $usage->unlimitedDiskServers,
         };
-        $maximum = app(QuotaPolicy::class)->maximum($limit, $used, $unlimited);
-
-        if ($maximum === null) {
-            return ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX];
-        }
-
         $current = match ($resource) {
             'cpu' => (int) $server->cpu,
             'memory' => (int) $server->memory,
             default => (int) $server->disk,
         };
 
-        // Keeping or reducing the current size stays possible when the quota is already spent.
-        return ['min' => 1, 'max' => max($maximum, $current)];
+        $policy = app(QuotaPolicy::class);
+        $maximum = $policy->resizeMaximum($limit, $used, $unlimited, $current);
+        $share = $policy->resizeShare($limit, $used, $unlimited, $current);
+
+        if ($maximum === null || $share === null) {
+            return ['min' => 0, 'max' => ResourceAmounts::ABSOLUTE_MAX, 'share' => ResourceAmounts::ABSOLUTE_MAX];
+        }
+
+        return ['min' => 1, 'max' => $maximum, 'share' => $share];
     }
 
     private function memorySuffix(): string
