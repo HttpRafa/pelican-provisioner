@@ -32,6 +32,7 @@ use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\PositiveId;
 use PelicanProvisioner\Domain\QuotaAllowlist;
+use PelicanProvisioner\Domain\QuotaHistory;
 use PelicanProvisioner\Domain\QuotaLimits;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\Admin\AdminAudience;
@@ -242,7 +243,19 @@ class ResourceQuotaResource extends Resource
                 ->formatStateUsing(fn (?int $state): string => $state === null || $state === 0
                     ? trans('pelican-provisioner::strings.no_limit')
                     : (string) $state),
+            TextEntry::make('egg_mode')
+                ->label(trans('pelican-provisioner::strings.admin.egg_mode'))
+                ->state(fn (ResourceQuota $record): mixed => self::accessTexts($record)['eggs']),
+            TextEntry::make('node_mode')
+                ->label(trans('pelican-provisioner::strings.admin.node_mode'))
+                ->state(fn (ResourceQuota $record): mixed => self::accessTexts($record)['nodes']),
         ]);
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function accessTexts(ResourceQuota $quota): array
+    {
+        return QuotaHistory::translate($quota->accessRules(), fn (string $key): string => trans('pelican-provisioner::strings.'.$key));
     }
 
     public static function getPages(): array

@@ -61,13 +61,12 @@ class RecordQuotaHistory
 
     private function writeAccess(ResourceQuota $quota): void
     {
-        $eggs = QuotaHistory::rule(AccessMode::parse($quota->egg_mode), count(QuotaAllowlist::ids($quota->allowed_egg_ids)), (bool) $quota->allow_all_eggs);
-        $nodes = QuotaHistory::rule(AccessMode::parse($quota->node_mode), count(QuotaAllowlist::ids($quota->allowed_node_ids)), false);
+        $rules = $quota->accessRules();
 
         $this->activity->write(
             (int) $quota->user_id,
             QuotaHistory::ACCESS_EVENT,
-            fn (?string $actor): array => QuotaHistory::access($actor, $eggs, $nodes),
+            fn (?string $actor): array => QuotaHistory::access($actor, $rules['eggs'], $rules['nodes']),
         );
     }
 

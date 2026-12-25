@@ -563,6 +563,33 @@ check('the quota tab, its dialog and its empty table use the names of the Quotas
 $dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
     ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());
 check('the quota dialog shows a server limit of 0 as no limit', str_contains($dialog->toHtml(), 'No limit'), true);
+$viewer = Role::query()->where('name', 'QuotaViewer')->firstOrFail();
+$viewer->givePermissionTo(Permission::findOrCreate('view provisionerQuota', 'web'));
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+$qadmin = as_user('qadmin');
+$accessShown = function (array $columns) use ($alice, $qadmin, $privateNode): array {
+    ResourceQuota::query()->where('user_id', $alice->id)->update([...$columns, 'node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$privateNode])]);
+    $html = Livewire::actingAs($qadmin)->test(ManageResourceQuotas::class)->call('loadTable')
+        ->mountTableAction('view', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->getMountedActionModalHtml();
+    preg_match('/Egg access (.+?) Node access (.+?\))/', (string) preg_replace('/(<[^>]*>|\s)+/', ' ', $html), $matches);
+
+    return [$matches[1] ?? null, $matches[2] ?? null, str_contains($html, 'Private Tagged')];
+};
+check('the view dialog tells the access rules apart and names no node', [
+    $accessShown(['egg_mode' => 'additive', 'allowed_egg_ids' => json_encode([$allowedEgg, $forbiddenEgg])]),
+    $accessShown(['egg_mode' => 'overwrite', 'allowed_egg_ids' => null, 'allow_all_eggs' => true]),
+    $accessShown(['egg_mode' => 'overwrite', 'allowed_egg_ids' => null, 'allow_all_eggs' => false]),
+    $accessShown(['egg_mode' => null]),
+], [
+    ['Add to the global list (2)', 'Replace the global list (1)', false],
+    ['All eggs', 'Replace the global list (1)', false],
+    ['Replace the global list (0)', 'Replace the global list (1)', false],
+    ['Use the global rules', 'Replace the global list (1)', false],
+]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['node_mode' => null, 'allowed_node_ids' => null]);
+$viewer->revokePermissionTo('view provisionerQuota');
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('admin');
 ResourceQuota::query()->where('user_id', $alice->id)->update(['disk' => 0]);
 as_user('alice');
 $unlimited = create_server('unlimited', $allowedEgg);

@@ -10,7 +10,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\Cache;
+use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\Quota;
+use PelicanProvisioner\Domain\QuotaAllowlist;
+use PelicanProvisioner\Domain\QuotaHistory;
 use Throwable;
 
 /**
@@ -79,6 +82,19 @@ class ResourceQuota extends Model
             disk: (int) $this->disk,
             serverLimit: $this->server_limit === null ? null : (int) $this->server_limit,
         );
+    }
+
+    /**
+     * The egg and node rules in the form the history stores. They only count the entries, because an override can name nodes that the reader may not see.
+     *
+     * @return array{eggs: string, nodes: string}
+     */
+    public function accessRules(): array
+    {
+        return [
+            'eggs' => QuotaHistory::rule(AccessMode::parse($this->egg_mode), count(QuotaAllowlist::ids($this->allowed_egg_ids)), (bool) $this->allow_all_eggs),
+            'nodes' => QuotaHistory::rule(AccessMode::parse($this->node_mode), count(QuotaAllowlist::ids($this->allowed_node_ids)), false),
+        ];
     }
 
     /** @return array<string, string> */
