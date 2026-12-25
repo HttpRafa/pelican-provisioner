@@ -13,7 +13,7 @@ use PelicanProvisioner\Services\MemoryUnit;
 /**
  * Puts the words in a quota entry into the language of whoever reads it, and adds the units to the sizes in a server entry. The panel only fills stored values into the translated sentence, so this happens when the entry is loaded. The stored row does not change.
  */
-class TranslateQuotaHistory
+class FormatProvisionerHistory
 {
     public function retrieved(ActivityLog $entry): void
     {
