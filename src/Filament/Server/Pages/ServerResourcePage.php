@@ -137,6 +137,7 @@ class ServerResourcePage extends ServerFormPage
                             ->title(trans('pelican-provisioner::strings.notifications.server_delete_error'))
                             ->body(trans('pelican-provisioner::strings.notifications.'.$reason))
                             ->danger()
+                            ->persistent()
                             ->send();
 
                         return null;

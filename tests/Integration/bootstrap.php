@@ -79,17 +79,17 @@ function outcome(callable $action): string
     }
 }
 
-/** @return list<string|null> The texts of the notifications sent while $action runs. */
-function notified(callable $action): array
+/** @return list<mixed> One field, by default the text, of each notification sent while $action runs. */
+function notified(callable $action, string $field = 'body'): array
 {
     $mailbox = new class extends NotificationMailbox
     {
-        /** @var list<string|null> */
-        public array $texts = [];
+        /** @var list<array<string, mixed>> */
+        public array $notifications = [];
 
         public function push(array $notification): void
         {
-            $this->texts[] = $notification['body'] ?? null;
+            $this->notifications[] = $notification;
         }
     };
     // A plain instance would be dropped with the scoped ones when a check changes the user.
@@ -101,7 +101,7 @@ function notified(callable $action): array
         app()->scoped(NotificationMailbox::class);
     }
 
-    return $mailbox->texts;
+    return array_map(fn (array $notification): mixed => $notification[$field] ?? null, $mailbox->notifications);
 }
 
 /** @param list<array<string, mixed>> $rows */
