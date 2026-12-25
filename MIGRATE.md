@@ -10,7 +10,7 @@ Import the new version over the old one. This keeps every override. Do not unins
 4. Wait until the panel's notifications show "Plugin installed". "Plugin imported" appears earlier and is not enough. If you see "Could not install plugin", fix the cause and press **Install**. The overrides are still there.
 5. Enable the plugin if it is still disabled.
 
-If you copy the files instead, replace `plugin.json` too and then run `php artisan p:plugin:install`. With the old `plugin.json`, the command says the plugin is already installed and does not update the database.
+If you copy the files instead, replace steps 3 to 5: delete the folder `plugins/pelican-provisioner` on the server, copy the unpacked new one in its place, and run `php artisan p:plugin:install`. Do not copy over the old folder. Old migration files stay behind and can make a later uninstall fail after it has deleted the overrides.
 
 The default quota from 0.3.0 is not used any more. If you save a new one:
 
