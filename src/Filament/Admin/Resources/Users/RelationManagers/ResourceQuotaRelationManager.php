@@ -70,7 +70,7 @@ class ResourceQuotaRelationManager extends RelationManager
             ])
             ->recordActions([
                 ViewAction::make()
-                    ->hidden(fn (ResourceQuota $record): bool => static::getEditAuthorizationResponse($record)->allowed()),
+                    ->hidden(fn (ResourceQuota $record): bool => !$this->isReadOnly() && static::getEditAuthorizationResponse($record)->allowed()),
                 EditAction::make(),
                 DeleteAction::make()
                     ->modalDescription(trans('pelican-provisioner::strings.admin.delete_override')),

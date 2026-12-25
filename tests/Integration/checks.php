@@ -6,6 +6,7 @@ require __DIR__.'/bootstrap.php';
 
 use App\Enums\ServerState;
 use App\Filament\Admin\Resources\Users\Pages\EditUser;
+use App\Filament\Admin\Resources\Users\Pages\ViewUser;
 use App\Filament\App\Resources\Servers\Pages\ListServers;
 use App\Models\ActivityLog;
 use App\Models\Allocation;
@@ -536,6 +537,21 @@ check('the user page names the default with its units', str_contains($userPage->
 ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => null]);
 $userPage = Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class]);
 check('the user page shows an empty server limit as no limit', str_contains($userPage->html(), 'No limit'), true);
+$manager = Role::query()->create(['name' => 'QuotaManager', 'guard_name' => 'web']);
+foreach (['viewList user', 'view user', 'viewList provisionerQuota', 'view provisionerQuota', 'create provisionerQuota', 'update provisionerQuota', 'delete provisionerQuota'] as $permission) {
+    $manager->givePermissionTo(Permission::findOrCreate($permission, 'web'));
+}
+$qadmin->syncRoles([$manager]);
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+$qadmin = as_user('qadmin');
+$opens = fn (string $pageClass, string $action): bool => Livewire::actingAs($qadmin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => $pageClass])
+    ->mountTableAction($action, ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->instance()->mountedActions !== [];
+check('a quota manager can view but not edit an override on the read-only user page', [$opens(ViewUser::class, 'view'), $opens(ViewUser::class, 'edit')], [true, false]);
+check('and edits it on the page that can be edited', [$opens(EditUser::class, 'view'), $opens(EditUser::class, 'edit')], [false, true]);
+$qadmin->syncRoles([Role::query()->where('name', 'QuotaViewer')->firstOrFail()]);
+$manager->delete();
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('admin');
 ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 0]);
 $dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
     ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());
