@@ -624,6 +624,7 @@ $ban->delete();
 check('and the unban', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_unban')->count(), 1);
 $read = function (string $event, string $property): array {
     $entry = ActivityLog::query()->where('event', $event)->latest('id')->firstOrFail();
+
     return [$entry->properties->get($property), str_contains($entry->getLabel(), (string) $entry->properties->get($property)), $entry->isDirty()];
 };
 $bobQuota = ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 0, 'memory' => 1, 'disk' => 1, 'server_limit' => 1, 'egg_mode' => 'negative', 'allowed_egg_ids' => [$forbiddenEgg]]);
@@ -665,6 +666,9 @@ check('the activity page describes all three', $labels(), [
     'Changed the resources from <b>10%</b> CPU, <b>64 MiB</b> memory, and <b>64 MiB</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>256 MiB</b> disk',
     'Deleted the server <b>audit</b>',
 ]);
+app()->setLocale('de');
+check('a panel in another language shows the English texts of the plugin', [$labels()[2], trans('pelican-provisioner::strings.no_limit')], ['Deleted the server <b>audit</b>', 'No limit']);
+app()->setLocale('en');
 DB::table('activity_logs')->where('id', $resized?->id)->update(['properties' => json_encode(['old_cpu' => 0, 'old_memory' => 0, 'old_disk' => 0, 'new_cpu' => 20, 'new_memory' => 128, 'new_disk' => 0])]);
 check('and shows 0 as unlimited', $labels()[1], 'Changed the resources from <b>unlimited</b> CPU, <b>unlimited</b> memory, and <b>unlimited</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>unlimited</b> disk');
 reset_state(['allowed_eggs' => $usableEggs]);

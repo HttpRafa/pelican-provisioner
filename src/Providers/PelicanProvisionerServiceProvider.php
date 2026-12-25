@@ -16,6 +16,7 @@ use App\Services\Databases\DatabaseManagementService;
 use App\Services\Servers\ServerDeletionService;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Translation\Translator;
@@ -85,24 +86,8 @@ class PelicanProvisionerServiceProvider extends ServiceProvider
             return;
         }
 
-        foreach (['en', 'de'] as $locale) {
-            $path = dirname(__DIR__, 2)."/lang/{$locale}/activity.php";
-            $lines = is_file($path) ? require $path : null;
-
-            if (!is_array($lines)) {
-                continue;
-            }
-
-            $translator->load('*', 'activity', $locale);
-            $flat = [];
-
-            foreach ($lines as $key => $line) {
-                if (is_string($key) && is_string($line)) {
-                    $flat['activity.'.$key] = $line;
-                }
-            }
-
-            $translator->addLines($flat, $locale);
-        }
+        $lines = require dirname(__DIR__, 2).'/lang/en/activity.php';
+        $translator->load('*', 'activity', 'en');
+        $translator->addLines(Arr::prependKeysWith($lines, 'activity.'), 'en');
     }
 }
