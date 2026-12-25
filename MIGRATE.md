@@ -1,6 +1,25 @@
-# Migrate from user-creatable-servers
+# Migrate
 
-Upgrading this plugin from 0.3.0 is an uninstall, then an install of the new zip. Uninstall drops `provisioner_quotas` and `provisioner_quota_bans`. The new install creates both empty. Rows from 0.3.0 are not imported. Enter overrides and bans again after install. The default from 0.3.0 is not read, because it only applied to new accounts and now applies to every user without an override. Save a default in the plugin settings when you want that. Other plugin settings stay in the environment file and keep working.
+## From 0.1.0, 0.2.0, or 0.3.0 of this plugin
+
+Import the new version over the old one. This keeps every override. Do not uninstall the old version, because that deletes them.
+
+1. Back up the panel database.
+2. Disable the plugin in the plugin list.
+3. Import the new zip with **Import from File** in the plugin list.
+4. Wait until the panel's notifications show "Plugin installed". "Plugin imported" appears earlier and is not enough. If you see "Could not install plugin", fix the cause and press **Install**. The overrides are still there.
+5. Enable the plugin if it is still disabled.
+
+If you copy the files instead, replace `plugin.json` too and then run `php artisan p:plugin:install`. With the old `plugin.json`, the command says the plugin is already installed and does not update the database.
+
+The default quota from 0.3.0 is not used any more. If you save a new one:
+
+- It applies to every user without an override. Until now those users could not create servers. Ban the ones who should stay out before you save it.
+- Accounts created while 0.3.0 had a default got an override with its amounts. If they should follow the new default, save the default first and then delete their overrides.
+
+All other settings stay in the environment file and keep working. Only the number of extra allocations now means something else: `1` used to give no extra port and now gives one. Lower it by one if you had added one to make up for that, see [the README](README.md#configure).
+
+## From user-creatable-servers
 
 The steps below copy quotas from the official user-creatable-servers plugin onto a fresh install. Those copied rows are overrides. Users without a copied row use the saved default.
 
