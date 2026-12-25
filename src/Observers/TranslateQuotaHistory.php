@@ -8,6 +8,7 @@ use App\Models\ActivityLog;
 use Illuminate\Support\Collection;
 use PelicanProvisioner\Domain\QuotaHistory;
 use PelicanProvisioner\Domain\ServerHistory;
+use PelicanProvisioner\Services\MemoryUnit;
 
 /**
  * Puts the words in a quota entry into the language of whoever reads it, and adds the units to the sizes in a server entry. The panel only fills stored values into the translated sentence, so this happens when the entry is loaded. The stored row does not change.
@@ -38,7 +39,7 @@ class TranslateQuotaHistory
         $translate = fn (string $key): string => trans('pelican-provisioner::strings.'.$key);
 
         $entry->properties = collect($server
-            ? ServerHistory::readable($properties->all(), $translate('history_unlimited'), config('panel.use_binary_prefix') ? ' MiB' : ' MB')
+            ? ServerHistory::readable($properties->all(), $translate('history_unlimited'), ' '.MemoryUnit::name())
             : QuotaHistory::translate($properties->all(), $translate));
         $entry->syncOriginalAttribute('properties');
     }
