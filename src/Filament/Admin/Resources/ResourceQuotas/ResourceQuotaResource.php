@@ -27,6 +27,7 @@ use Filament\Tables\Enums\PaginationMode;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Route;
 use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\PositiveId;
@@ -36,6 +37,7 @@ use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\Admin\AdminAudience;
 use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\Pages\ManageResourceQuotas;
 use PelicanProvisioner\Models\ResourceQuota;
+use PelicanProvisioner\Providers\PelicanProvisionerServiceProvider;
 use PelicanProvisioner\Services\UsageQuery;
 use Throwable;
 
@@ -44,6 +46,17 @@ class ResourceQuotaResource extends Resource
     protected static ?string $model = ResourceQuota::class;
 
     protected static string|\BackedEnum|null $navigationIcon = 'tabler-cube-plus';
+
+    public static function canAccess(): bool
+    {
+        return PelicanProvisionerServiceProvider::isLoaded() && parent::canAccess();
+    }
+
+    /** A link to a route that is missing, because the routes were cached while the plugin was disabled, would take every page with this menu down. */
+    public static function shouldRegisterNavigation(): bool
+    {
+        return Route::has(static::getRouteBaseName().'.index') && parent::shouldRegisterNavigation();
+    }
 
     public static function getNavigationLabel(): string
     {
