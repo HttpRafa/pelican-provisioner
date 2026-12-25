@@ -205,6 +205,8 @@ class CreateServerPage extends Page
                                         ->variableDefault(fn (Get $get): ?string => $this->trustedVariable($get)?->default_value)
                                         ->variableRules(fn (Get $get): array => $this->trustedVariable($get)?->rules ?? [])
                                         ->disabled(fn (Get $get): bool => !$this->trustedVariable($get)?->user_editable)
+                                        // The user cannot correct a locked value. The service checks it and says that an administrator has to.
+                                        ->validatedWhenNotDehydrated(false)
                                         // The field's number cast turns what was typed into a float, which cannot hold a long ID exactly.
                                         ->dehydrateStateUsing(fn (StartupVariable $component): mixed => $component->getRawState()),
                                 ]),

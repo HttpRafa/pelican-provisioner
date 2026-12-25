@@ -117,9 +117,9 @@ check('a hidden required variable without a default is not blamed on the user', 
 $hidden->clone()->update(['default_value' => 'hidden-default-secret', 'rules' => json_encode(['required', 'integer'])]);
 check('nor one with an invalid default', outcome(fn () => create_server('j2', $allowedEgg)), 'invalid_fixed_variables');
 $hidden->clone()->update(['rules' => json_encode(['required', 'string'])]);
-$logs = implode('', array_map(fn (string $file): string => (string) file_get_contents($file), glob('/var/www/html/storage/logs/*.log') ?: []));
-$lines = array_values(array_filter(explode("\n", $logs), fn (string $line): bool => str_contains($line, 'variables the user cannot change: HIDDEN_TOKEN.')));
-check('the panel log names the variable', count($lines), 2);
+$panelLog = fn (): string => implode('', array_map(fn (string $file): string => (string) file_get_contents($file), glob('/var/www/html/storage/logs/*.log') ?: []));
+$logs = $panelLog();
+check('the panel log names the variable', substr_count($logs, 'variables the user cannot change: HIDDEN_TOKEN.'), 2);
 check('and not its value', str_contains($logs, 'hidden-default-secret'), false);
 check('a blank required field is refused', outcome(fn () => create_server('j', $allowedEgg, rows: [['env_variable' => 'SERVER_JAR', 'variable_value' => null]])), 'invalid_variables');
 
@@ -544,6 +544,20 @@ $key = $rowKey($page, 'BUILD_NUM');
 $page->set("data.variables.$key.variable_value", 'abc')->call('save');
 check('the rules from the database refuse a bad value', array_key_exists("data.variables.$key.variable_value", $page->errors()->toArray()), true);
 check('and nothing is created', Server::query()->where('name', 'form-invalid')->exists(), false);
+$page = $openCreateForm($allowedEgg, 'form-required');
+$key = $rowKey($page, 'SERVER_JAR');
+$page->set("data.variables.$key.variable_value", '')->call('save');
+check('a blank required field is refused in the form', array_keys($page->errors()->toArray()), ["data.variables.$key.variable_value"]);
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$locked = EggVariable::query()->where('egg_id', $allowedEgg)->where('env_variable', 'LOCKED_PATH');
+$locked->clone()->update(['default_value' => '']);
+$page = $openCreateForm($allowedEgg, 'form-locked');
+check('a locked required field without a default is not blamed on the user', [notified(fn () => $page->call('save')), $page->errors()->toArray()], [['This egg needs a startup value that you cannot set. Ask an administrator.'], []]);
+check('and the panel log names it', substr_count($panelLog(), 'variables the user cannot change: LOCKED_PATH.'), 1);
+$locked->clone()->update(['default_value' => '/defaults']);
+$page->call('save');
+check('and the open form works once the egg has a default', Server::query()->where('name', 'form-locked')->exists(), true);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($optionalEgg, 'form-blank');
