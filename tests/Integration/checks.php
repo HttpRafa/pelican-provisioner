@@ -642,7 +642,7 @@ node_answers(204);
 config()->set('pelican-provisioner.can_users_delete_servers', 'true');
 $deleteThroughPage = fn (): array => notified(fn () => $openResizeForm()->call('mountAction', 'delete_server')->call('callMountedAction'));
 node_answers(500);
-check('a delete the node refuses sends the owner to an administrator', $deleteThroughPage(), ['The server could not be deleted. Ask an administrator to check the panel log.']);
+check('a delete the node refuses warns that data may be gone and says what to do', $deleteThroughPage(), ['The server could not be deleted. Some or all of its data may already be gone. Try again. If it still fails, ask an administrator to check the panel log.']);
 node_answers(204);
 config()->set('database.connections.second', config('database.connections.'.config('database.default')));
 // The name comes from the query the plugin sends, so this check does not have to know how it is built.

@@ -52,7 +52,7 @@ return [
         'server_deleted' => 'Server deleted',
         'server_deleted_success' => 'The server was deleted.',
         'server_delete_error' => 'Could not delete the server',
-        'delete_failed' => 'The server could not be deleted. Ask an administrator to check the panel log.',
+        'delete_failed' => 'The server could not be deleted. Some or all of its data may already be gone. Try again. If it still fails, ask an administrator to check the panel log.',
         'server_creation_failed' => 'Could not create the server',
         'forbidden' => 'You cannot create a server.',
         'egg_not_allowed' => 'That egg is not available.',
