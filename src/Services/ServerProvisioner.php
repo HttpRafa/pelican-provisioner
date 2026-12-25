@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use PelicanProvisioner\Domain\AccessMode;
 use PelicanProvisioner\Domain\DeploymentSettings;
@@ -185,9 +186,15 @@ final class ServerProvisioner
         try {
             app(DaemonServerRepository::class)->setServer($server)->sync();
         } catch (ConnectionException|RequestException $exception) {
-            Log::warning(ProvisionerLog::syncFailed((string) $server->name, (string) $actor->username), [
+            // Not the exception's message, which can quote the node's address or its answer.
+            $reason = $exception instanceof RequestException
+                ? 'HTTP '.$exception->response->status()
+                : class_basename($exception);
+
+            Log::warning(ProvisionerLog::syncFailed((string) $server->name, (string) $actor->username, $reason), [
                 'server_id' => $server->id,
                 'user_id' => $actor->id,
+                'reason' => $reason,
             ]);
 
             throw $exception;
@@ -329,6 +336,7 @@ final class ServerProvisioner
                 ->all();
             $environment = $this->environment->build($definitions, $submitted);
             $this->validator->setUserLevel(User::USER_LEVEL_USER)->handle($egg->id, $environment);
+            $this->assertFixedVariablesValid($actor, $egg, $environment);
         } catch (InvalidEnvironmentException|ValidationException $exception) {
             $detail = $exception instanceof ValidationException
                 ? $this->validationDetail($exception)
@@ -450,7 +458,7 @@ final class ServerProvisioner
             $selected = $this->viableNodeIds($selected, $requested);
         }
 
-        $resolved = $this->allowlist->nodes($tagged, $grant->nodeMode, $selected);
+        $resolved = $this->withoutMaintenance($this->allowlist->nodes($tagged, $grant->nodeMode, $selected));
         $placement = $this->allowlist->placement($submittedNode, $resolved, $grant->nodeMode);
 
         if ($placement->rejected) {
@@ -506,6 +514,23 @@ final class ServerProvisioner
         }
 
         return $kept;
+    }
+
+    /**
+     * The panel's node selection ignores maintenance. A server placed there could not be resized or deleted by its owner until it ends.
+     *
+     * @param  list<int>  $ids
+     * @return list<int>
+     */
+    private function withoutMaintenance(array $ids): array
+    {
+        return Node::query()
+            ->whereIn('id', $ids)
+            ->where('maintenance_mode', false)
+            ->pluck('id')
+            ->map(fn (mixed $id): int => (int) $id)
+            ->values()
+            ->all();
     }
 
     private function assertNodeHasRoom(Server $server, ResourceAmounts $growth): void
@@ -638,6 +663,31 @@ final class ServerProvisioner
         }
 
         RateLimiter::increment($key, self::DECAY_SECONDS);
+    }
+
+    /**
+     * The check before this one covers the variables the user can edit. The panel checks the others too, but its message names fields the user cannot see, so only the log says which ones they are. Values stay out of it, because hidden ones can be secrets.
+     *
+     * @param  array<string, string>  $environment
+     */
+    private function assertFixedVariablesValid(User $actor, Egg $egg, array $environment): void
+    {
+        try {
+            $this->validator->setUserLevel(User::USER_LEVEL_ADMIN)->handle($egg->id, $environment);
+        } catch (ValidationException $exception) {
+            $variables = array_map(
+                fn (string $key): string => Str::after($key, 'environment.'),
+                array_keys($exception->errors()),
+            );
+
+            Log::warning(ProvisionerLog::fixedVariablesInvalid((string) $actor->username, (string) $egg->name, $variables), [
+                'user_id' => $actor->id,
+                'egg_id' => $egg->id,
+                'variables' => $variables,
+            ]);
+
+            throw new ProvisioningException(ProvisioningFailure::FixedVariables);
+        }
     }
 
     private function validationDetail(ValidationException $exception): string

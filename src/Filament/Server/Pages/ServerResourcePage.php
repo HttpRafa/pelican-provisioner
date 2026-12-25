@@ -20,6 +20,7 @@ use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Route;
 use PelicanProvisioner\Domain\Grant;
 use PelicanProvisioner\Domain\ProvisioningException;
+use PelicanProvisioner\Domain\ProvisioningFailure;
 use PelicanProvisioner\Domain\QuotaPolicy;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\App\Widgets\QuotaOverview;
@@ -161,11 +162,17 @@ class ServerResourcePage extends ServerFormPage
 
                     try {
                         $provisioner->delete($server);
-                    } catch (ProvisioningException) {
+                    } catch (ProvisioningException $exception) {
+                        $reason = match ($exception->failure) {
+                            ProvisioningFailure::Busy, ProvisioningFailure::RateLimited => $exception->failure->value,
+                            default => 'delete_failed',
+                        };
+
                         Notification::make()
                             ->title(trans('pelican-provisioner::strings.notifications.server_delete_error'))
-                            ->body(trans('pelican-provisioner::strings.notifications.delete_failed'))
+                            ->body(trans('pelican-provisioner::strings.notifications.'.$reason))
                             ->danger()
+                            ->persistent()
                             ->send();
 
                         return null;
