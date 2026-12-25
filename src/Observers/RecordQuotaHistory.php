@@ -56,7 +56,7 @@ class RecordQuotaHistory
         $this->activity->write(
             (int) $quota->user_id,
             $event,
-            fn (?string $actor): array => QuotaHistory::properties($actor, $before, $after, suffix: $suffix),
+            fn (?string $actor): array => QuotaHistory::properties($actor, $before, $after, $suffix),
         );
     }
 

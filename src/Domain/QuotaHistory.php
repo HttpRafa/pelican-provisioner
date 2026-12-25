@@ -38,18 +38,18 @@ final class QuotaHistory
     /**
      * @return array<string, string>
      */
-    public static function properties(?string $actor, ?Quota $before, ?Quota $after, string $unlimited = 'unlimited', string $suffix = ''): array
+    public static function properties(?string $actor, ?Quota $before, ?Quota $after, string $suffix = ''): array
     {
         return [
             'actor' => self::actor($actor),
-            'old_cpu' => self::figure($before, $before?->cpu, $unlimited, '%'),
-            'old_memory' => self::figure($before, $before?->memory, $unlimited, $suffix),
-            'old_disk' => self::figure($before, $before?->disk, $unlimited, $suffix),
-            'old_servers' => self::figure($before, $before?->serverLimit, $unlimited),
-            'new_cpu' => self::figure($after, $after?->cpu, $unlimited, '%'),
-            'new_memory' => self::figure($after, $after?->memory, $unlimited, $suffix),
-            'new_disk' => self::figure($after, $after?->disk, $unlimited, $suffix),
-            'new_servers' => self::figure($after, $after?->serverLimit, $unlimited),
+            'old_cpu' => self::figure($before, $before?->cpu, '%'),
+            'old_memory' => self::figure($before, $before?->memory, $suffix),
+            'old_disk' => self::figure($before, $before?->disk, $suffix),
+            'old_servers' => self::figure($before, $before?->serverLimit),
+            'new_cpu' => self::figure($after, $after?->cpu, '%'),
+            'new_memory' => self::figure($after, $after?->memory, $suffix),
+            'new_disk' => self::figure($after, $after?->disk, $suffix),
+            'new_servers' => self::figure($after, $after?->serverLimit),
         ];
     }
 
@@ -148,12 +148,12 @@ final class QuotaHistory
         return $name === '' ? 'system' : $name;
     }
 
-    private static function figure(?Quota $quota, ?int $value, string $unlimited, string $unit = ''): string
+    private static function figure(?Quota $quota, ?int $value, string $unit = ''): string
     {
         if ($quota === null) {
             return '—';
         }
 
-        return $value === null || $value === 0 ? $unlimited : $value.$unit;
+        return $value === null || $value === 0 ? 'unlimited' : $value.$unit;
     }
 }
