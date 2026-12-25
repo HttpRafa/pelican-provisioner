@@ -1405,6 +1405,13 @@ $oldBan->delete();
 as_user('admin');
 check('an empty ban list still says that nobody is banned', $emptyText(ManageQuotaBans::class, 'Nobody is banned', null), true);
 check('quota section on the admin user page', outcome(fn () => Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class])), 'allowed');
+$loadedColumns = [];
+ResourceQuota::retrieved(function (ResourceQuota $quota) use (&$loadedColumns): void {
+    $loadedColumns[] = array_keys($quota->getAttributes());
+});
+app(QuotaAccess::class)->decision($alice->id, fresh: true);
+ResourceQuotaResource::getEloquentQuery()->firstOrFail();
+check('a quota is always read with all its columns, because a missing one would read as no restriction', array_map(fn (array $columns): array => array_values(array_diff(Schema::getColumnListing('provisioner_quotas'), $columns)), $loadedColumns), [[], []]);
 config()->set('pelican-provisioner', [...config('pelican-provisioner'), ...$default]);
 $userPage = Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]);
 check('the user page names the default with its units', str_contains($userPage->html(), '150% CPU, 1024 MiB memory, 4096 MiB disk.'), true);
