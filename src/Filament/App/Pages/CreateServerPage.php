@@ -249,7 +249,10 @@ class CreateServerPage extends Page
             $url = Console::getUrl(panel: 'server', tenant: $server);
             $this->redirect($url, navigate: FilamentView::hasSpaMode($url));
         } catch (ProvisioningException $exception) {
-            $body = trans('pelican-provisioner::strings.notifications.'.$exception->failure->value);
+            $text = $exception->failure === ProvisioningFailure::NoAllocation && $this->restrictsNodes()
+                ? 'node_without_port'
+                : $exception->failure->value;
+            $body = trans('pelican-provisioner::strings.notifications.'.$text);
 
             if ($exception->failure->value === 'invalid_variables' && filled($exception->detail)) {
                 $body .= ' '.$exception->detail;

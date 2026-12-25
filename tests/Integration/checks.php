@@ -214,6 +214,25 @@ check('the form says when no node has room', $nodeError(50000), 'No node with fr
 check('and asks for a node when one has room or a size is missing', [$nodeError(64), $nodeError(null)], ['The node field is required.', 'The node field is required.']);
 $access(['node_mode' => null, 'allowed_node_ids' => null, 'egg_mode' => null, 'allowed_egg_ids' => null, 'allow_all_eggs' => false]);
 
+reset_state(['allowed_eggs' => (string) $allowedEgg]);
+$access(['node_mode' => 'additive', 'allowed_node_ids' => json_encode([$privateNode])]);
+provisioner()->create('port-holder', $allowedEgg, 10, 64, 64, [], $privateNode);
+$publicPorts = Allocation::query()->where('node_id', $publicNode);
+$publicPorts->clone()->update(['server_id' => Server::query()->where('name', 'port-holder')->value('id')]);
+$saveOn = fn (string $name, ?int $node): array => notified(fn () => Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', $name)
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', 64)
+    ->set('data.disk', 64)
+    ->set('data.node_id', $node)
+    ->call('save'));
+check('a chosen node without a free port is named as the problem', $saveOn('port-public', $publicNode), ['This node has no free port. Choose another node or ask an administrator.']);
+check('and another node in the list still works', [$saveOn('port-private', $privateNode), $placedOn('port-private')], [[], 'Private Tagged']);
+$access(['node_mode' => null, 'allowed_node_ids' => null]);
+check('without a node choice the text stays general', $saveOn('port-none', null), ['No free port is available. Ask an administrator.']);
+$publicPorts->clone()->update(['server_id' => null]);
+
 section('Creating: invalid stored settings');
 
 $invalidSettings = 'Server creation is turned off because the plugin settings are invalid. Ask an administrator to save them again.';
