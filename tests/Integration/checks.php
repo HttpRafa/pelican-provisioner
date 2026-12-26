@@ -1640,6 +1640,9 @@ $userErrors = fn (string $page, User $user): array => Livewire::actingAs(as_user
     ->errors()->get('mountedActions.0.data.user_id');
 check('a second override for a user is refused in plain words', $userErrors(ManageResourceQuotas::class, $alice), ['This user already has an override.']);
 check('and so is a second ban', $userErrors(ManageQuotaBans::class, $bob), ['This user is already banned.']);
+$quota = ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail();
+$submit('admin', 'edit', ['user_id' => $bob->id, 'cpu' => 160], $quota);
+check('an edit cannot move an override to another user', $quota->refresh()->only(['user_id', 'cpu']), ['user_id' => $alice->id, 'cpu' => 160]);
 $addOnUserPage = fn () => Livewire::actingAs(as_user('admin'))->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]);
 $page = $addOnUserPage()->call('mountAction', 'create', [], ['table' => true])
     ->set('mountedActions.0.data.cpu', 1)
