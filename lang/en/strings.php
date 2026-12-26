@@ -59,6 +59,8 @@ return [
         'delete_failed' => 'The server could not be deleted. Some or all of its data may already be gone. Try again. If it still fails, ask an administrator to check the panel log.',
         'server_creation_failed' => 'Could not create the server',
         'forbidden' => 'You cannot create a server.',
+        'no_access' => 'Not allowed',
+        'no_access_help' => 'You cannot use this page right now, so nothing was changed. If you did not expect this, ask an administrator.',
         'egg_not_allowed' => 'That egg is not available.',
         'node_not_allowed' => 'That node is not available.',
         'quota_exceeded' => 'That exceeds the quota you have left.',

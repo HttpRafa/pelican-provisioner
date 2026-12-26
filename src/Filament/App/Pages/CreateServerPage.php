@@ -100,6 +100,16 @@ class CreateServerPage extends Page
         return $actor instanceof User && app(QuotaAccess::class)->canOpen((int) $actor->id);
     }
 
+    /** Filament refuses every request of an open page once canAccess() is false, for example after a ban. Its own message calls that a loading error and says to try again later. */
+    protected function setUpErrorNotifications(): void
+    {
+        $this->registerErrorNotification(
+            trans('pelican-provisioner::strings.notifications.no_access'),
+            trans('pelican-provisioner::strings.notifications.no_access_help'),
+            403,
+        );
+    }
+
     public function mount(): void
     {
         abort_unless(static::canAccess(), 403);
@@ -151,18 +161,8 @@ class CreateServerPage extends Page
                                 ->columnSpanFull(),
                             TextEntry::make('egg_description')
                                 ->label(trans('pelican-provisioner::strings.egg_description'))
-                                ->state(function (Get $get): ?string {
-                                    $eggId = $get('egg_id');
-
-                                    if (!is_numeric($eggId)) {
-                                        return null;
-                                    }
-
-                                    $description = $this->eggDescriptions[(int) $eggId] ?? null;
-
-                                    return is_string($description) ? $description : null;
-                                })
-                                ->visible(fn (Get $get): bool => filled($get('egg_id')))
+                                ->state(fn (Get $get): ?string => $this->eggDescription($get('egg_id')))
+                                ->visible(fn (Get $get): bool => filled($this->eggDescription($get('egg_id'))))
                                 ->columnSpanFull(),
                         ]),
                     Step::make('resources')
@@ -401,6 +401,13 @@ class CreateServerPage extends Page
         $this->eggOptionCache = $options;
     }
 
+    private function eggDescription(mixed $eggId): ?string
+    {
+        $this->loadEggs();
+
+        return $this->eggDescriptions[PositiveId::parse($eggId) ?? 0] ?? null;
+    }
+
     /** @return list<array{env_variable: string, variable_value: int|string|null}> */
     private function variableState(mixed $eggId): array
     {
@@ -424,7 +431,7 @@ class CreateServerPage extends Page
     }
 
     /**
-     * A toggle holds the number 1 or 0, which the rule "string" refuses. The service checks the stored text against every rule.
+     * A switched toggle sends true or false, which rules such as "string" and "numeric" refuse although the stored 1 or 0 is valid. The service checks the stored text against every rule.
      *
      * @return list<string>
      */
@@ -434,7 +441,7 @@ class CreateServerPage extends Page
             return [];
         }
 
-        return array_values($this->isToggle($variable) ? array_diff($variable->rules, ['string']) : $variable->rules);
+        return array_values($this->isToggle($variable) ? array_intersect($variable->rules, ['required', 'nullable', 'boolean']) : $variable->rules);
     }
 
     /** Asks a separate field, because the one on the page would read its rules from here and never finish. */

@@ -23,6 +23,7 @@ use App\Models\ServerTransfer;
 use App\Models\Subuser;
 use App\Models\User;
 use App\Services\Databases\DatabaseManagementService;
+use App\Services\Servers\ServerDeletionService;
 use App\Services\Users\UserCreationService;
 use Dotenv\Dotenv;
 use Filament\Actions\Testing\TestAction;
@@ -55,6 +56,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
@@ -117,6 +119,7 @@ check('locked and hidden variables keep their defaults', stored_environment($ser
     'SERVER_JAR' => 'server.jar',
 ]);
 check('an egg outside the list is refused', outcome(fn () => create_server('c', $forbiddenEgg)), 'egg_not_allowed');
+check('a name with a character that turns the text around is refused', outcome(fn () => create_server("a\u{202E}b", $allowedEgg)), 'invalid_name');
 
 reset_state(['allowed_eggs' => (string) $allowedEgg, 'allocation_limit' => '1']);
 $server = Server::query()->findOrFail(create_server('b2', $allowedEgg)->id);
@@ -140,6 +143,9 @@ Plugin::query()->insert(['id' => 'subdomains', 'name' => 'Subdomains', 'status' 
 reset_state(['allowed_eggs' => (string) $allowedEgg, 'subdomain_limit' => '4']);
 create_server('b5', $allowedEgg);
 check('the subdomain limit reaches the server', (int) Server::query()->where('name', 'b5')->value('subdomain_limit'), 4);
+Plugin::query()->whereKey('subdomains')->update(['status' => 'disabled']);
+create_server('b6', $allowedEgg);
+check('but not while that plugin is disabled', (int) Server::query()->where('name', 'b6')->value('subdomain_limit'), 0);
 Plugin::query()->whereKey('subdomains')->delete();
 Schema::table('servers', fn (Blueprint $table) => $table->dropColumn('subdomain_limit'));
 
@@ -479,6 +485,7 @@ for ($attempt = 0; $attempt < 11; $attempt++) {
     $last = outcome(fn () => create_server('q', $allowedEgg, cpu: 999));
 }
 check('the eleventh attempt is rate limited', $last, 'rate_limited');
+check('for up to ten minutes', RateLimiter::availableIn('pelican-provisioner:create:'.$alice->id) > 540, true);
 
 section('Who can change a server');
 
@@ -608,6 +615,17 @@ check('so is growing past the node', array_map(fn (array $size): string => outco
 check('and changes nothing', Server::query()->findOrFail($server->id)->only(['cpu', 'memory', 'disk']), ['cpu' => 10, 'memory' => 100, 'disk' => 64]);
 check('growing within the node works', outcome(fn () => resize($server, 10, 200, 64)), 'allowed');
 check('and is saved', Server::query()->findOrFail($server->id)->memory, 200);
+$refusals = fn (): array => array_map(fn (string $line): int => substr_count($panelLog(), $line), [
+    'Refused create for alice (no_viable_node_found).',
+    'Refused resize for alice on server "v" (node_full).',
+    'Refused create for alice (no_viable_allocation_found).',
+]);
+$before = $refusals();
+outcome(fn () => create_server('u', $allowedEgg, ...$tooLarge[0]));
+outcome(fn () => resize($server, 401, 200, 64));
+config()->set('pelican-provisioner.deployment_ports', '30000-30010');
+outcome(fn () => create_server('u', $allowedEgg));
+check('the panel log says who found no node, no room, or no port', array_map(fn (int $now, int $then): int => $now - $then, $refusals(), $before), [1, 1, 1]);
 Server::query()->whereKey($server->id)->update(['memory' => 5000]);
 check('shrinking on an overfull node stays possible', outcome(fn () => resize($server, 10, 4000, 64)), 'allowed');
 Server::query()->whereKey($server->id)->update(['memory' => 5000]);
@@ -766,6 +784,10 @@ check('and the log names the connection error without the address', [str_contain
 node_answers(404);
 check('a 404 on delete means the node has nothing left', outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'allowed');
 check('and removes the panel row', Server::query()->whereKey($server->id)->exists(), false);
+node_answers(204);
+$server = create_server('z2', $allowedEgg);
+node_answers(500);
+check('a delete by the panel itself still goes on after an error of the node', [outcome(fn () => app(ServerDeletionService::class)->handle($server)), Server::query()->whereKey($server->id)->exists()], ['allowed', false]);
 
 reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
 $server = mark_installed(create_server('resized', $allowedEgg));
@@ -886,6 +908,11 @@ foreach (['pp_placement', 'pp_quota_'.$alice->id] as $name) {
 }
 check('locks of others on the same database server do not get in the way', outcome(fn () => create_server('pl7', $allowedEgg)), 'allowed');
 DB::purge('neighbor');
+$appKey = config('app.key');
+$ownName = NamedLock::databaseName('pp_placement');
+config()->set('app.key', 'of another panel');
+check('and another panel there uses other names', NamedLock::databaseName('pp_placement') !== $ownName, true);
+config()->set('app.key', $appKey);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 $existing = create_server('pl3', $allowedEgg);
@@ -1662,6 +1689,27 @@ $userErrors = fn (string $page, User $user): array => Livewire::actingAs(as_user
     ->errors()->get('mountedActions.0.data.user_id');
 check('a second override for a user is refused in plain words', $userErrors(ManageResourceQuotas::class, $alice), ['This user already has an override.']);
 check('and so is a second ban', $userErrors(ManageQuotaBans::class, $bob), ['This user is already banned.']);
+$quota = ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail();
+$submit('admin', 'edit', ['user_id' => $bob->id, 'cpu' => 160], $quota);
+check('an edit cannot move an override to another user', $quota->refresh()->only(['user_id', 'cpu']), ['user_id' => $alice->id, 'cpu' => 160]);
+$addOnUserPage = fn () => Livewire::actingAs(as_user('admin'))->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]);
+$page = $addOnUserPage()->call('mountAction', 'create', [], ['table' => true])
+    ->set('mountedActions.0.data.cpu', 1)
+    ->set('mountedActions.0.data.memory', 2)
+    ->set('mountedActions.0.data.disk', 3)
+    ->set('mountedActions.0.data.server_limit', 4);
+$stalePage = $addOnUserPage();
+ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 9, 'memory' => 9, 'disk' => 9]);
+check('an override that someone else added first is kept, and the user page says so', [
+    notified(fn () => $page->call('callMountedAction'), 'title'),
+    $page->get('mountedActions'),
+    ResourceQuota::query()->where('user_id', $bob->id)->pluck('cpu')->all(),
+], [['This user already has an override.'], [], [9]]);
+check('also when the dialog was not open yet', [
+    notified(fn () => $stalePage->call('mountAction', 'create', [], ['table' => true]), 'title'),
+    $stalePage->get('mountedActions'),
+], [['This user already has an override.'], []]);
+ResourceQuota::query()->where('user_id', $bob->id)->delete();
 ActivityLog::query()->where('id', '>', $lastEntry)->delete();
 reset_state();
 Filament::setCurrentPanel(Filament::getPanel('app'));
@@ -1809,6 +1857,33 @@ check('with the number stored as written', $server ? stored_environment($server)
 check('and the locked field on its default', $server ? stored_environment($server)['LOCKED_PATH'] : null, '/defaults');
 
 reset_state(['allowed_eggs' => $usableEggs]);
+$describedAs = function (?string $description) use ($openCreateForm, $optionalEgg): array {
+    Egg::query()->whereKey($optionalEgg)->update(['description' => $description]);
+    $html = $openCreateForm($optionalEgg, 'form-description')->html();
+
+    return [str_contains($html, 'About this egg'), str_contains($html, 'About Audit Optional')];
+};
+check('an egg without a description has no empty heading', [$describedAs(null), $describedAs(''), $describedAs('About Audit Optional')], [[false, false], [false, false], [true, true]]);
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$openCreateForm($allowedEgg, 'form-sizes')->set('data.memory', 111)->set('data.disk', 2222)->call('save');
+$server = Server::query()->where('name', 'form-sizes')->first();
+check('each size of the form reaches the server as what it is', $server?->only(['cpu', 'memory', 'disk']), ['cpu' => 10, 'memory' => 111, 'disk' => 2222]);
+check('and the new server runs the install script of its egg', $server?->skip_scripts, false);
+$sizesIn = fn (string $html): array => preg_match_all('/\b(\d+(?=%| Mi?B)|Unlimited)/', strip_tags($html), $matches) ? $matches[1] : [];
+check('the widget shows what is used, the limit, and what is left of each', $sizesIn(Livewire::actingAs($alice)->test(QuotaOverview::class)->html()), ['10', '200', '190', '111', '2048', '1937', '2222', '10240', '8018']);
+$tooMuch = $openCreateForm($allowedEgg, 'form-too-much')->set('data.cpu', 191)->set('data.memory', 1938)->set('data.disk', 8019)->call('save')->errors();
+check('the form accepts no more than what is left', array_map(fn (string $field): string => Str::afterLast($tooMuch->first("data.$field"), 'than '), ['cpu', 'memory', 'disk']), ['190.', '1937.', '8018.']);
+$quota = ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail();
+ResourceQuota::query()->whereKey($quota->id)->update(['cpu' => 0]);
+Filament::setCurrentPanel(Filament::getPanel('admin'));
+$page = Livewire::actingAs(as_user('admin'))->test(ManageResourceQuotas::class)->call('loadTable');
+check('the quota list shows each limit, and 0 as unlimited', $sizesIn($page->html()), ['Unlimited', '2048', '10240']);
+$usageText = $page->call('mountAction', 'edit', [], ['table' => true, 'recordKey' => (string) $quota->id])
+    ->instance()->getSchema('mountedActionSchema0')->getComponentByStatePath('current_usage')->getState();
+check('and the dialog what the user has', $sizesIn($usageText), ['10', '111', '2222']);
+
+reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($allowedEgg, 'form-invalid');
 $key = $rowKey($page, 'BUILD_NUM');
 $page->set("data.variables.$key.variable_value", 'abc')->call('save');
@@ -1862,26 +1937,28 @@ check('an egg outside the list shows no variables', array_values((array) $page->
 reset_state(['allowed_eggs' => (string) $toggleEgg]);
 $page = $openCreateForm($toggleEgg, 'form-toggles');
 check('a toggle starts as its default, and a blank default or a select stays as it is', array_column((array) $page->get('data.variables'), 'variable_value', 'env_variable'), [
-    'TOGGLE_OFF' => 0, 'TOGGLE_ON' => 1, 'TOGGLE_WORD' => 0, 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => 0, 'CHOICE' => '0', 'TOGGLE_STRING' => 1,
+    'TOGGLE_OFF' => 0, 'TOGGLE_ON' => 1, 'TOGGLE_WORD' => 0, 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => 0, 'CHOICE' => '0', 'TOGGLE_STRING' => 1, 'TOGGLE_NUMBER' => 1,
 ]);
 $page->call('save');
 $server = Server::query()->where('name', 'form-toggles')->first();
 check('and what it shows is stored', $server ? stored_environment($server) : $page->errors()->toArray(), [
-    'CHOICE' => '0', 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => '0', 'TOGGLE_OFF' => '0', 'TOGGLE_ON' => '1', 'TOGGLE_STRING' => '1', 'TOGGLE_WORD' => '0',
+    'CHOICE' => '0', 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => '0', 'TOGGLE_NUMBER' => '1', 'TOGGLE_OFF' => '0', 'TOGGLE_ON' => '1', 'TOGGLE_STRING' => '1', 'TOGGLE_WORD' => '0',
 ]);
 reset_state(['allowed_eggs' => (string) $toggleEgg]);
 $page = $openCreateForm($toggleEgg, 'form-toggled');
 $page->set('data.variables.'.$rowKey($page, 'TOGGLE_OFF').'.variable_value', true)->call('save');
 $server = Server::query()->where('name', 'form-toggled')->first();
 check('a toggle switched on is stored as 1', $server ? stored_environment($server)['TOGGLE_OFF'] : null, '1');
-$storedToggle = function (string $name, bool $on) use ($openCreateForm, $rowKey, $toggleEgg): ?string {
+$storedToggle = function (string $variable, string $name, bool $on) use ($openCreateForm, $rowKey, $toggleEgg): ?string {
     $page = $openCreateForm($toggleEgg, $name);
-    $page->set('data.variables.'.$rowKey($page, 'TOGGLE_STRING').'.variable_value', $on)->call('save');
+    $page->set('data.variables.'.$rowKey($page, $variable).'.variable_value', $on)->call('save');
     $server = Server::query()->where('name', $name)->first();
 
-    return $server ? stored_environment($server)['TOGGLE_STRING'] : null;
+    return $server ? stored_environment($server)[$variable] : null;
 };
-check('a toggle that also has the rule string can be switched on and off', [$storedToggle('form-string-on', true), $storedToggle('form-string-off', false)], ['1', '0']);
+check('a toggle that also has the rule string can be switched on and off', [$storedToggle('TOGGLE_STRING', 'form-string-on', true), $storedToggle('TOGGLE_STRING', 'form-string-off', false)], ['1', '0']);
+reset_state(['allowed_eggs' => (string) $toggleEgg]);
+check('and so can one that also has the rule numeric', [$storedToggle('TOGGLE_NUMBER', 'form-number-on', true), $storedToggle('TOGGLE_NUMBER', 'form-number-off', false)], ['1', '0']);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['cpu' => 0]);
@@ -1890,6 +1967,25 @@ $unlimitedHelp = 'Your quota sets no limit here. 0 means unlimited.';
 check('only a field without a limit says that 0 means unlimited', [substr_count($page->html(), $unlimitedHelp), substr_count($page->html(), 'You can use at most what you have left.')], [1, 2]);
 $page->call('save');
 check('and 0 is accepted there', [$page->errors()->toArray(), Server::query()->where('name', 'form-unlimited')->first()?->cpu], [[], 0]);
+
+$refusal = function ($page): array {
+    $message = $page->instance()->getErrorNotifications()[403]['body'] ?? null;
+    $page->call('save');
+    $status = (fn (): int => $this->lastState->getResponse()->getStatusCode())->call($page);
+
+    return [$status, $message];
+};
+$refusedAfterBan = function ($page) use ($alice, $refusal): array {
+    QuotaBan::query()->create(['user_id' => $alice->id]);
+    as_user('alice');
+    $answer = $refusal($page);
+    QuotaBan::query()->where('user_id', $alice->id)->delete();
+
+    return $answer;
+};
+$noAccess = [403, 'You cannot use this page right now, so nothing was changed. If you did not expect this, ask an administrator.'];
+reset_state(['allowed_eggs' => $usableEggs]);
+check('a ban while the form is open refuses the create and says so', $refusedAfterBan($openCreateForm($allowedEgg, 'form-banned')), $noAccess);
 
 section('Resize form, used normally');
 
@@ -1906,6 +2002,13 @@ $page = $openResizeForm();
 $fields = array_keys((array) $page->get('data'));
 sort($fields);
 check('the browser receives only the three fields', $fields, ['cpu', 'disk', 'memory']);
+check('a ban while the page is open refuses the resize and says so', $refusedAfterBan($openResizeForm()), $noAccess);
+$page = $openResizeForm();
+$server->update(['status' => ServerState::Suspended]);
+Filament::setTenant(Server::query()->findOrFail($server->id));
+check('a suspension while the page is open does the same and does not sound final', $refusal($page), $noAccess);
+$server->update(['status' => null]);
+$page = $openResizeForm();
 $page->set('data.memory', 128)->call('save');
 check('a size inside the quota saves', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 128]);
 check('and says that a restart is rarely needed', notified(fn () => $openResizeForm()->call('save')), ['The new limits usually apply right away. Restart the server if its programs still use the old ones.']);
@@ -1931,11 +2034,13 @@ DB::purge('second');
 use_up_changes($alice);
 check('a delete over the rate limit asks to wait a few minutes', $deleteThroughPage(), ['Too many changes in a short time. Wait a few minutes and try again.']);
 check('and none of them removed the server', Server::query()->whereKey($server->id)->exists(), true);
+outcome(fn () => resize($server, 10, 64, 64));
+check('the panel log says which change of which server was over the limit', [substr_count($panelLog(), 'Refused delete for alice on server "rz" (rate_limited).'), substr_count($panelLog(), 'Refused resize for alice on server "rz" (rate_limited).')], [1, 1]);
 clear_rate_limits();
 $html = $openResizeForm()->set('data.cpu', 50)->set('data.memory', 48)->html();
 check('the hint has a space before the unit but not before the percent sign', [preg_match('/\b2000 Mi?B left/', $html), preg_match('/\b150% left/', $html)], [1, 1]);
-$page = $openResizeForm()->set('data.memory', 999999)->call('save');
-check('a size over the quota is refused with the right limit', $page->errors()->toArray()['data.memory'][0] ?? null, 'The memory may not be greater than 2048.');
+$tooMuch = $openResizeForm()->set('data.cpu', 999999)->set('data.memory', 999999)->set('data.disk', 999999)->call('save')->errors();
+check('a size over the quota is refused with the right limit', array_map(fn (string $field): string => Str::afterLast($tooMuch->first("data.$field"), 'than '), ['cpu', 'memory', 'disk']), ['200.', '2048.', '10240.']);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 64]);
 $hasHint = fn (int $typed, string $amount): bool => preg_match('/(?<!\d)'.preg_quote($amount, '/').'\s*Mi?B left/', $openResizeForm()->set('data.memory', $typed)->html()) === 1;
 check('the hint for an owner over quota counts from the quota', $hasHint(40, '24'), true);
