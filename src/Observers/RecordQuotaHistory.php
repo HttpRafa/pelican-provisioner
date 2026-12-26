@@ -11,6 +11,7 @@ use PelicanProvisioner\Domain\Quota;
 use PelicanProvisioner\Domain\QuotaAllowlist;
 use PelicanProvisioner\Domain\QuotaHistory;
 use PelicanProvisioner\Models\ResourceQuota;
+use PelicanProvisioner\Services\MemoryUnit;
 use PelicanProvisioner\Services\OwnerActivity;
 
 /**
@@ -31,11 +32,14 @@ class RecordQuotaHistory
 
     public function updated(ResourceQuota $quota): void
     {
-        if ($quota->wasChanged(QuotaHistory::LIMIT_FIELDS)) {
-            $this->writeLimits($quota, $this->quota($quota, true), $this->quota($quota, false), QuotaHistory::EVENT);
+        $before = $this->quota($quota, true);
+        $after = $this->quota($quota, false);
+
+        if ($quota->wasChanged(QuotaHistory::LIMIT_FIELDS) && QuotaHistory::limitsDiffer($before, $after)) {
+            $this->writeLimits($quota, $before, $after, QuotaHistory::EVENT);
         }
 
-        if ($quota->wasChanged(QuotaHistory::ACCESS_FIELDS)) {
+        if ($quota->wasChanged(QuotaHistory::ACCESS_FIELDS) && $this->access($quota, true) !== $this->access($quota, false)) {
             $this->writeAccess($quota);
         }
     }
@@ -47,40 +51,35 @@ class RecordQuotaHistory
 
     private function writeLimits(ResourceQuota $quota, ?Quota $before, ?Quota $after, string $event): void
     {
-        $unlimited = trans('pelican-provisioner::strings.history_unlimited');
+        $suffix = ' '.MemoryUnit::name();
 
         $this->activity->write(
             (int) $quota->user_id,
             $event,
-            fn (?string $actor): array => QuotaHistory::properties($actor, $before, $after, $unlimited),
+            fn (?string $actor): array => QuotaHistory::properties($actor, $before, $after, $suffix),
         );
     }
 
     private function writeAccess(ResourceQuota $quota): void
     {
-        $eggs = $this->describe($quota->egg_mode, $quota->allowed_egg_ids, (bool) $quota->allow_all_eggs);
-        $nodes = $this->describe($quota->node_mode, $quota->allowed_node_ids, false);
+        $rules = $quota->accessRules();
 
         $this->activity->write(
             (int) $quota->user_id,
             QuotaHistory::ACCESS_EVENT,
-            fn (?string $actor): array => QuotaHistory::access($actor, $eggs, $nodes),
+            fn (?string $actor): array => QuotaHistory::access($actor, $rules['eggs'], $rules['nodes']),
         );
     }
 
-    private function describe(mixed $mode, mixed $ids, bool $everyEgg): string
+    /** @return array<string, list<mixed>> */
+    private function access(ResourceQuota $quota, bool $original): array
     {
-        $parsed = AccessMode::parse($mode);
+        $value = fn (string $field): mixed => $original ? $quota->getOriginal($field) : $quota->getAttribute($field);
 
-        if ($parsed === null) {
-            return trans('pelican-provisioner::strings.admin.mode_inherit');
-        }
-
-        if ($parsed === AccessMode::Overwrite && $everyEgg) {
-            return trans('pelican-provisioner::strings.admin.all_eggs');
-        }
-
-        return trans('pelican-provisioner::strings.admin.mode_'.$parsed->value).' ('.count(QuotaAllowlist::ids($ids)).')';
+        return [
+            'eggs' => QuotaHistory::effectiveAccess(AccessMode::parse($value('egg_mode')), QuotaAllowlist::ids($value('allowed_egg_ids')), (bool) $value('allow_all_eggs')),
+            'nodes' => QuotaHistory::effectiveAccess(AccessMode::parse($value('node_mode')), QuotaAllowlist::ids($value('allowed_node_ids')), false),
+        ];
     }
 
     private function quota(ResourceQuota $quota, bool $original): ?Quota

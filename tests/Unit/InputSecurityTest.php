@@ -2,12 +2,15 @@
 
 declare(strict_types=1);
 
-use PelicanProvisioner\Domain\EggAllowlist;
+use PelicanProvisioner\Domain\EggChoice;
 use PelicanProvisioner\Domain\EggVariableDefinition;
 use PelicanProvisioner\Domain\EnvironmentBuilder;
 use PelicanProvisioner\Domain\InvalidEnvironmentException;
 use PelicanProvisioner\Domain\InvalidResourceAmountException;
 use PelicanProvisioner\Domain\InvalidServerNameException;
+use PelicanProvisioner\Domain\Quota;
+use PelicanProvisioner\Domain\QuotaPolicy;
+use PelicanProvisioner\Domain\QuotaViolationException;
 use PelicanProvisioner\Domain\ResourceAmountParser;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Domain\ServerName;
@@ -27,7 +30,18 @@ it('parses aggregate decimals and fails closed on garbage', function () {
 
     expect($usage->cpu)->toBe(150)
         ->and($usage->unlimitedMemoryServers)->toBe(1)
-        ->and(UsageFactory::fromAggregate(['cpu' => 'nope'])->cpu)->toBe(ResourceAmounts::ABSOLUTE_MAX + 1);
+        ->and(UsageFactory::fromAggregate(['cpu' => 'nope'])->cpu)->toBe(ResourceAmounts::STORED_MAX + 1);
+});
+
+it('counts a missing aggregate column as used up, not as unused', function () {
+    $row = ['cpu' => 1, 'memory' => 1, 'disk' => 1, 'servers' => 1, 'unlimited_cpu' => 0, 'unlimited_memory' => 0, 'unlimited_disk' => 0];
+    $quota = new Quota(100, 100, 100, 5);
+
+    (new QuotaPolicy())->assertCanCreate($quota, UsageFactory::fromAggregate($row), new ResourceAmounts(1, 1, 1));
+
+    foreach (array_keys($row) as $column) {
+        expect(fn () => (new QuotaPolicy())->assertCanCreate($quota, UsageFactory::fromAggregate(array_diff_key($row, [$column => true])), new ResourceAmounts(1, 1, 1)))->toThrow(QuotaViolationException::class);
+    }
 });
 
 it('parses only canonical resource integers', function () {
@@ -56,13 +70,11 @@ it('rejects names that hide or reorder what they appear to say', function () {
 });
 
 it('allows no egg unless it is listed or every egg is explicitly allowed', function () {
-    $allowlist = new EggAllowlist();
-
-    expect($allowlist->permits(4, [], false))->toBeFalse()
-        ->and($allowlist->permits(4, [4, 8], false))->toBeTrue()
-        ->and($allowlist->permits(5, [4, 8], false))->toBeFalse()
-        ->and($allowlist->permits(4, [], true))->toBeTrue()
-        ->and($allowlist->permits(0, [], true))->toBeFalse();
+    expect((new EggChoice(false, []))->permits(4))->toBeFalse()
+        ->and((new EggChoice(false, [4, 8]))->permits(4))->toBeTrue()
+        ->and((new EggChoice(false, [4, 8]))->permits(5))->toBeFalse()
+        ->and((new EggChoice(true, []))->permits(4))->toBeTrue()
+        ->and((new EggChoice(true, []))->permits(0))->toBeFalse();
 });
 
 it('keeps hidden and locked egg variables on their defaults', function () {
@@ -85,6 +97,18 @@ it('keeps hidden and locked egg variables on their defaults', function () {
         'ADMIN_TOKEN' => 'secret',
         'BUILD_PATH' => '/defaults',
     ]);
+});
+
+it('keeps a hidden variable on its default even if the egg marks it editable', function () {
+    expect((new EnvironmentBuilder())->build([new EggVariableDefinition('ADMIN_TOKEN', 'secret', false, true)], ['ADMIN_TOKEN' => 'pwned']))->toBe(['ADMIN_TOKEN' => 'secret']);
+});
+
+it('rejects variable values that are too long or hold a null byte', function () {
+    $build = fn (string $value): Closure => fn () => (new EnvironmentBuilder())->build([new EggVariableDefinition('FLAG', '0', true, true)], ['FLAG' => $value]);
+
+    expect($build(str_repeat('a', EnvironmentBuilder::MAX_VALUE_LENGTH)))->not->toThrow(InvalidEnvironmentException::class)
+        ->and($build(str_repeat('a', EnvironmentBuilder::MAX_VALUE_LENGTH + 1)))->toThrow(InvalidEnvironmentException::class)
+        ->and($build("a\0b"))->toThrow(InvalidEnvironmentException::class);
 });
 
 it('rejects variable values that are not scalars', function () {
@@ -128,6 +152,22 @@ it('treats a row without a value as a locked field the form did not submit', fun
     ]))->toBe(['OPTIONAL_FLAG' => null]);
 });
 
+it('keeps every variable name the panel accepts', function (string $name) {
+    $submitted = SubmittedVariables::fromRepeater([['env_variable' => $name, 'variable_value' => 'typed']]);
+
+    expect((new EnvironmentBuilder())->build([new EggVariableDefinition($name, 'default', true, true)], $submitted))->toBe([$name => 'typed']);
+})->with(['SERVER_JAR', 'MOD-ID', '2FA_CODE', '-', '123', 'CAFÉ', str_repeat('ä', 255)]);
+
+it('ignores variable names the panel would refuse', function (string $name) {
+    expect(SubmittedVariables::fromRepeater([['env_variable' => $name, 'variable_value' => 'typed']]))->toBe([]);
+})->with(['', 'WITH SPACE', 'A.B', 'A=B', "A\n", "A\0", "A\xFF", str_repeat('ä', 256)]);
+
+it('accepts an egg with more than 100 variables', function () {
+    $rows = array_map(fn (int $number): array => ['env_variable' => 'VAR_'.$number, 'variable_value' => 'x'], range(1, 1000));
+
+    expect(SubmittedVariables::fromRepeater($rows))->toHaveCount(1000);
+});
+
 it('ignores forged repeater rows and rejects huge payloads', function () {
     expect(SubmittedVariables::fromRepeater([
         ['env_variable' => 'SERVER_JAR', 'variable_value' => 'paper.jar'],
@@ -136,7 +176,7 @@ it('ignores forged repeater rows and rejects huge payloads', function () {
 
     expect(fn () => SubmittedVariables::fromRepeater(['nope']))->toThrow(InvalidEnvironmentException::class);
 
-    expect(fn () => SubmittedVariables::fromRepeater(array_fill(0, 101, [
+    expect(fn () => SubmittedVariables::fromRepeater(array_fill(0, 1001, [
         'env_variable' => 'SERVER_JAR',
         'variable_value' => 'x',
     ])))->toThrow(InvalidEnvironmentException::class);
