@@ -1798,6 +1798,23 @@ $describedAs = function (?string $description) use ($openCreateForm, $optionalEg
 check('an egg without a description has no empty heading', [$describedAs(null), $describedAs(''), $describedAs('About Audit Optional')], [[false, false], [false, false], [true, true]]);
 
 reset_state(['allowed_eggs' => $usableEggs]);
+$openCreateForm($allowedEgg, 'form-sizes')->set('data.memory', 111)->set('data.disk', 2222)->call('save');
+$server = Server::query()->where('name', 'form-sizes')->first();
+check('each size of the form reaches the server as what it is', $server?->only(['cpu', 'memory', 'disk']), ['cpu' => 10, 'memory' => 111, 'disk' => 2222]);
+$sizesIn = fn (string $html): array => preg_match_all('/\b(\d+(?=%| Mi?B)|Unlimited)/', strip_tags($html), $matches) ? $matches[1] : [];
+check('the widget shows what is used, the limit, and what is left of each', $sizesIn(Livewire::actingAs($alice)->test(QuotaOverview::class)->html()), ['10', '200', '190', '111', '2048', '1937', '2222', '10240', '8018']);
+$tooMuch = $openCreateForm($allowedEgg, 'form-too-much')->set('data.cpu', 191)->set('data.memory', 1938)->set('data.disk', 8019)->call('save')->errors();
+check('the form accepts no more than what is left', array_map(fn (string $field): string => Str::afterLast($tooMuch->first("data.$field"), 'than '), ['cpu', 'memory', 'disk']), ['190.', '1937.', '8018.']);
+$quota = ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail();
+ResourceQuota::query()->whereKey($quota->id)->update(['cpu' => 0]);
+Filament::setCurrentPanel(Filament::getPanel('admin'));
+$page = Livewire::actingAs(as_user('admin'))->test(ManageResourceQuotas::class)->call('loadTable');
+check('the quota list shows each limit, and 0 as unlimited', $sizesIn($page->html()), ['Unlimited', '2048', '10240']);
+$usageText = $page->call('mountAction', 'edit', [], ['table' => true, 'recordKey' => (string) $quota->id])
+    ->instance()->getSchema('mountedActionSchema0')->getComponentByStatePath('current_usage')->getState();
+check('and the dialog what the user has', $sizesIn($usageText), ['10', '111', '2222']);
+
+reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($allowedEgg, 'form-invalid');
 $key = $rowKey($page, 'BUILD_NUM');
 $page->set("data.variables.$key.variable_value", 'abc')->call('save');
@@ -1927,8 +1944,8 @@ check('the panel log says which change of which server was over the limit', [sub
 clear_rate_limits();
 $html = $openResizeForm()->set('data.cpu', 50)->set('data.memory', 48)->html();
 check('the hint has a space before the unit but not before the percent sign', [preg_match('/\b2000 Mi?B left/', $html), preg_match('/\b150% left/', $html)], [1, 1]);
-$page = $openResizeForm()->set('data.memory', 999999)->call('save');
-check('a size over the quota is refused with the right limit', $page->errors()->toArray()['data.memory'][0] ?? null, 'The memory may not be greater than 2048.');
+$tooMuch = $openResizeForm()->set('data.cpu', 999999)->set('data.memory', 999999)->set('data.disk', 999999)->call('save')->errors();
+check('a size over the quota is refused with the right limit', array_map(fn (string $field): string => Str::afterLast($tooMuch->first("data.$field"), 'than '), ['cpu', 'memory', 'disk']), ['200.', '2048.', '10240.']);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 64]);
 $hasHint = fn (int $typed, string $amount): bool => preg_match('/(?<!\d)'.preg_quote($amount, '/').'\s*Mi?B left/', $openResizeForm()->set('data.memory', $typed)->html()) === 1;
 check('the hint for an owner over quota counts from the quota', $hasHint(40, '24'), true);
