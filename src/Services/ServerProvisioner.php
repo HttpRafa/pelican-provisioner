@@ -173,7 +173,7 @@ final class ServerProvisioner
         } catch (Throwable $exception) {
             $this->report($exception);
 
-            throw new ProvisioningException(ProvisioningFailure::Unknown);
+            throw new ProvisioningException($this->rowIsLocked($exception) ? ProvisioningFailure::Busy : ProvisioningFailure::Unknown);
         }
 
         $this->usage->forget((int) $actor->id);
@@ -451,9 +451,11 @@ final class ServerProvisioner
             }
 
             // The panel also uses a connection exception for an answer with the wrong node token, which is no silent node.
-            throw new ProvisioningException($exception instanceof ConnectionException && $exception->getPrevious() instanceof NetworkExceptionInterface
-                ? ProvisioningFailure::NoAnswer
-                : ProvisioningFailure::Unknown);
+            throw new ProvisioningException(match (true) {
+                $exception instanceof ConnectionException && $exception->getPrevious() instanceof NetworkExceptionInterface => ProvisioningFailure::NoAnswer,
+                $this->placement->savedServerId === null && $this->rowIsLocked($exception) => ProvisioningFailure::Busy,
+                default => ProvisioningFailure::Unknown,
+            });
         }
     }
 
@@ -637,6 +639,12 @@ final class ServerProvisioner
             'action' => $action,
             'reason' => $reason,
         ]);
+    }
+
+    /** Laravel does not know the error that PostgreSQL gives after its lock_timeout. */
+    private function rowIsLocked(Throwable $exception): bool
+    {
+        return $exception->getCode() === '55P03' || (new ConcurrencyErrorDetector())->causedByConcurrencyError($exception);
     }
 
     /** A log that cannot be written must not stop the cleanup or hide the message for the user. */
