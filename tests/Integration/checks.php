@@ -114,6 +114,7 @@ check('locked and hidden variables keep their defaults', stored_environment($ser
     'SERVER_JAR' => 'server.jar',
 ]);
 check('an egg outside the list is refused', outcome(fn () => create_server('c', $forbiddenEgg)), 'egg_not_allowed');
+check('a name with a character that turns the text around is refused', outcome(fn () => create_server("a\u{202E}b", $allowedEgg)), 'invalid_name');
 
 reset_state(['allowed_eggs' => (string) $allowedEgg, 'allocation_limit' => '1']);
 $server = Server::query()->findOrFail(create_server('b2', $allowedEgg)->id);
