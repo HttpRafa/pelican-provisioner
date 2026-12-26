@@ -53,6 +53,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
@@ -480,6 +481,7 @@ for ($attempt = 0; $attempt < 11; $attempt++) {
     $last = outcome(fn () => create_server('q', $allowedEgg, cpu: 999));
 }
 check('the eleventh attempt is rate limited', $last, 'rate_limited');
+check('for up to ten minutes', RateLimiter::availableIn('pelican-provisioner:create:'.$alice->id) > 540, true);
 
 section('Who can change a server');
 
