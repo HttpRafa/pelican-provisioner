@@ -151,18 +151,8 @@ class CreateServerPage extends Page
                                 ->columnSpanFull(),
                             TextEntry::make('egg_description')
                                 ->label(trans('pelican-provisioner::strings.egg_description'))
-                                ->state(function (Get $get): ?string {
-                                    $eggId = $get('egg_id');
-
-                                    if (!is_numeric($eggId)) {
-                                        return null;
-                                    }
-
-                                    $description = $this->eggDescriptions[(int) $eggId] ?? null;
-
-                                    return is_string($description) ? $description : null;
-                                })
-                                ->visible(fn (Get $get): bool => filled($get('egg_id')))
+                                ->state(fn (Get $get): ?string => $this->eggDescription($get('egg_id')))
+                                ->visible(fn (Get $get): bool => filled($this->eggDescription($get('egg_id'))))
                                 ->columnSpanFull(),
                         ]),
                     Step::make('resources')
@@ -399,6 +389,13 @@ class CreateServerPage extends Page
         }
 
         $this->eggOptionCache = $options;
+    }
+
+    private function eggDescription(mixed $eggId): ?string
+    {
+        $this->loadEggs();
+
+        return $this->eggDescriptions[PositiveId::parse($eggId) ?? 0] ?? null;
     }
 
     /** @return list<array{env_variable: string, variable_value: int|string|null}> */

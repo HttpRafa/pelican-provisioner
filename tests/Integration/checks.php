@@ -1760,6 +1760,15 @@ check('with the number stored as written', $server ? stored_environment($server)
 check('and the locked field on its default', $server ? stored_environment($server)['LOCKED_PATH'] : null, '/defaults');
 
 reset_state(['allowed_eggs' => $usableEggs]);
+$describedAs = function (?string $description) use ($openCreateForm, $optionalEgg): array {
+    Egg::query()->whereKey($optionalEgg)->update(['description' => $description]);
+    $html = $openCreateForm($optionalEgg, 'form-description')->html();
+
+    return [str_contains($html, 'About this egg'), str_contains($html, 'About Audit Optional')];
+};
+check('an egg without a description has no empty heading', [$describedAs(null), $describedAs(''), $describedAs('About Audit Optional')], [[false, false], [false, false], [true, true]]);
+
+reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($allowedEgg, 'form-invalid');
 $key = $rowKey($page, 'BUILD_NUM');
 $page->set("data.variables.$key.variable_value", 'abc')->call('save');
