@@ -2343,9 +2343,10 @@ $server = mark_installed(create_server('audit', $allowedEgg));
 resize($server, 20, 128, 256);
 $latest = fn (string $event) => ActivityLog::query()->where('event', $event)->latest('id')->first();
 $resized = $latest('server:provisioner.resources');
-$stored = fn (): array => array_intersect_key((array) json_decode((string) DB::table('activity_logs')->where('id', $resized?->id)->value('properties'), true), array_flip(['old_cpu', 'old_memory', 'old_disk', 'new_cpu', 'new_memory', 'new_disk']));
+// MySQL returns the keys of a JSON column in its own order.
+$stored = fn (): array => collect((array) json_decode((string) DB::table('activity_logs')->where('id', $resized?->id)->value('properties'), true))->only(['old_cpu', 'old_memory', 'old_disk', 'new_cpu', 'new_memory', 'new_disk'])->sortKeys()->all();
 check('a resize records the old and new sizes', $stored(), [
-    'old_cpu' => 10, 'old_memory' => 64, 'old_disk' => 64, 'new_cpu' => 20, 'new_memory' => 128, 'new_disk' => 256,
+    'new_cpu' => 20, 'new_disk' => 256, 'new_memory' => 128, 'old_cpu' => 10, 'old_disk' => 64, 'old_memory' => 64,
 ]);
 check('and who did it', $resized?->actor_id, $alice->id);
 check('a create records the egg', $latest('server:provisioner.create')?->properties?->get('egg_id'), $allowedEgg);
