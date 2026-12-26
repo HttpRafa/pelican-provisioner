@@ -1893,6 +1893,8 @@ DB::purge('second');
 use_up_changes($alice);
 check('a delete over the rate limit asks to wait a few minutes', $deleteThroughPage(), ['Too many changes in a short time. Wait a few minutes and try again.']);
 check('and none of them removed the server', Server::query()->whereKey($server->id)->exists(), true);
+outcome(fn () => resize($server, 10, 64, 64));
+check('the panel log says which change of which server was over the limit', [substr_count($panelLog(), 'Refused delete for alice on server "rz" (rate_limited).'), substr_count($panelLog(), 'Refused resize for alice on server "rz" (rate_limited).')], [1, 1]);
 clear_rate_limits();
 $html = $openResizeForm()->set('data.cpu', 50)->set('data.memory', 48)->html();
 check('the hint has a space before the unit but not before the percent sign', [preg_match('/\b2000 Mi?B left/', $html), preg_match('/\b150% left/', $html)], [1, 1]);

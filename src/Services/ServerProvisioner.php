@@ -89,7 +89,7 @@ final class ServerProvisioner
         $actor = $this->actor();
 
         try {
-            $this->hitRateLimit($actor, 'create', self::CREATE_ATTEMPTS);
+            $this->hitRateLimit($actor, 'create');
 
             return $this->exclusively($actor, fn (): Server => $this->createWhileLocked(
                 $actor,
@@ -122,7 +122,7 @@ final class ServerProvisioner
         }
 
         try {
-            $this->hitRateLimit($actor, 'change', self::CHANGE_ATTEMPTS);
+            $this->hitRateLimit($actor, 'resize', $server);
 
             $before = $this->exclusively($actor, fn (): ResourceAmounts => $this->placement->run(fn (): ResourceAmounts => DB::transaction(function () use ($server, $cpu, $memory, $disk): ResourceAmounts {
                 // SQLite only waits for another writer when the transaction starts with a write. After a read it refuses the first write at once. On PostgreSQL this write could deadlock with a build change in the admin area.
@@ -238,7 +238,7 @@ final class ServerProvisioner
         ];
 
         try {
-            $this->hitRateLimit($actor, 'change', self::CHANGE_ATTEMPTS);
+            $this->hitRateLimit($actor, 'delete', $server);
 
             $this->exclusively($actor, function () use ($server, $actor): void {
                 $locked = Server::query()->whereKey($server->id)->first();
@@ -655,12 +655,14 @@ final class ServerProvisioner
         rescue(fn () => Log::log($level, $message, $context), report: false);
     }
 
-    private function hitRateLimit(User $actor, string $action, int $attempts): void
+    private function hitRateLimit(User $actor, string $action, ?Server $server = null): void
     {
-        $key = 'pelican-provisioner:'.$action.':'.$actor->id;
+        // Resizing and deleting share one limit.
+        [$limit, $attempts] = $action === 'create' ? ['create', self::CREATE_ATTEMPTS] : ['change', self::CHANGE_ATTEMPTS];
+        $key = 'pelican-provisioner:'.$limit.':'.$actor->id;
 
         if (RateLimiter::tooManyAttempts($key, $attempts)) {
-            $this->logDenied($actor, null, $action, 'rate_limited');
+            $this->logDenied($actor, $server, $action, 'rate_limited');
 
             throw new ProvisioningException(ProvisioningFailure::RateLimited);
         }

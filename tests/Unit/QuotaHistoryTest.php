@@ -56,13 +56,11 @@ it('names the server, owner, egg, and size in the panel log', function () {
     $left = ProvisionerLog::leftOnNode('0f5c', 'Berlin', '25565');
 
     expect($created)->toBe('Created server "Survival" for ada with the Paper egg (100% CPU, 2048 MiB memory, unlimited disk).')
-        ->and($denied)->toContain('ada')
-        ->and($denied)->toContain('Survival')
-        ->and($denied)->toContain('not_owner')
+        ->and($denied)->toBe('Refused resize for ada on server "Survival" (not_owner).')
+        ->and(ProvisionerLog::denied('ada', 'create', 'egg_not_allowed', null))->toBe('Refused create for ada (egg_not_allowed).')
         ->and($sync)->toBe('Could not sync resource limits for server "Survival" owned by ada. The node did not accept the change (HTTP 500).')
         ->and($left)->toBe('Server 0f5c was removed from the panel, but node "Berlin" did not confirm that it deleted it. It may still exist there and use port 25565. Remove it on the node.')
-        ->and($created)->not->toBe('pelican-provisioner.created')
-        ->and($denied)->not->toBe('pelican-provisioner.denied');
+        ->and($created)->not->toBe('pelican-provisioner.created');
 });
 
 it('names a ban without pretending it changed the limits', function () {

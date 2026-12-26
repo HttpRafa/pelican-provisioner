@@ -25,11 +25,11 @@ final class ProvisionerLog
     public static function denied(string $owner, string $action, string $reason, ?string $server): string
     {
         $target = $server === null || trim($server) === ''
-            ? 'no server'
-            : 'server "'.self::plain($server).'"';
+            ? ''
+            : ' on server "'.self::plain($server).'"';
 
         return sprintf(
-            'Refused %s for %s on %s (%s).',
+            'Refused %s for %s%s (%s).',
             self::plain($action),
             self::plain($owner),
             $target,
