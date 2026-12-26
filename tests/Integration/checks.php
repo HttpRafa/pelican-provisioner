@@ -1919,6 +1919,25 @@ check('only a field without a limit says that 0 means unlimited', [substr_count(
 $page->call('save');
 check('and 0 is accepted there', [$page->errors()->toArray(), Server::query()->where('name', 'form-unlimited')->first()?->cpu], [[], 0]);
 
+$refusal = function ($page): array {
+    $message = $page->instance()->getErrorNotifications()[403]['body'] ?? null;
+    $page->call('save');
+    $status = (fn (): int => $this->lastState->getResponse()->getStatusCode())->call($page);
+
+    return [$status, $message];
+};
+$refusedAfterBan = function ($page) use ($alice, $refusal): array {
+    QuotaBan::query()->create(['user_id' => $alice->id]);
+    as_user('alice');
+    $answer = $refusal($page);
+    QuotaBan::query()->where('user_id', $alice->id)->delete();
+
+    return $answer;
+};
+$noAccess = [403, 'You cannot use this page right now, so nothing was changed. If you did not expect this, ask an administrator.'];
+reset_state(['allowed_eggs' => $usableEggs]);
+check('a ban while the form is open refuses the create and says so', $refusedAfterBan($openCreateForm($allowedEgg, 'form-banned')), $noAccess);
+
 section('Resize form, used normally');
 
 reset_state(['allowed_eggs' => $usableEggs]);
@@ -1934,6 +1953,13 @@ $page = $openResizeForm();
 $fields = array_keys((array) $page->get('data'));
 sort($fields);
 check('the browser receives only the three fields', $fields, ['cpu', 'disk', 'memory']);
+check('a ban while the page is open refuses the resize and says so', $refusedAfterBan($openResizeForm()), $noAccess);
+$page = $openResizeForm();
+$server->update(['status' => ServerState::Suspended]);
+Filament::setTenant(Server::query()->findOrFail($server->id));
+check('a suspension while the page is open does the same and does not sound final', $refusal($page), $noAccess);
+$server->update(['status' => null]);
+$page = $openResizeForm();
 $page->set('data.memory', 128)->call('save');
 check('a size inside the quota saves', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 128]);
 check('and says that a restart is rarely needed', notified(fn () => $openResizeForm()->call('save')), ['The new limits usually apply right away. Restart the server if its programs still use the old ones.']);

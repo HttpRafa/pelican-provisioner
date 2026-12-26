@@ -100,6 +100,16 @@ class CreateServerPage extends Page
         return $actor instanceof User && app(QuotaAccess::class)->canOpen((int) $actor->id);
     }
 
+    /** Filament refuses every request of an open page once canAccess() is false, for example after a ban. Its own message calls that a loading error and says to try again later. */
+    protected function setUpErrorNotifications(): void
+    {
+        $this->registerErrorNotification(
+            trans('pelican-provisioner::strings.notifications.no_access'),
+            trans('pelican-provisioner::strings.notifications.no_access_help'),
+            403,
+        );
+    }
+
     public function mount(): void
     {
         abort_unless(static::canAccess(), 403);

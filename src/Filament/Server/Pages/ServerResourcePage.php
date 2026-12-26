@@ -91,6 +91,16 @@ class ServerResourcePage extends ServerFormPage
         return parent::canAccess();
     }
 
+    /** Filament refuses every request of an open page once canAccess() is false, for example after a ban or while the server is suspended. Its own message calls that a loading error and says to try again later. */
+    protected function setUpErrorNotifications(): void
+    {
+        $this->registerErrorNotification(
+            trans('pelican-provisioner::strings.notifications.no_access'),
+            trans('pelican-provisioner::strings.notifications.no_access_help'),
+            403,
+        );
+    }
+
     public function getSubheading(): ?string
     {
         return match ($this->getRecord()->status) {
