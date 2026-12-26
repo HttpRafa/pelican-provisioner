@@ -154,7 +154,7 @@ final class ServerProvisioner
                     $current,
                     $requested,
                 );
-                $this->assertNodeHasRoom($locked, $requested->growthFrom($current));
+                $this->assertNodeHasRoom($actor, $locked, $requested->growthFrom($current));
 
                 $locked->forceFill([
                     'cpu' => $requested->cpu,
@@ -436,6 +436,8 @@ final class ServerProvisioner
             ]);
         } catch (ValidationException $exception) {
             if (array_key_exists('allocation_id', $exception->errors())) {
+                $this->logDenied($actor, null, 'create', 'no_viable_allocation_found');
+
                 throw new ProvisioningException(ProvisioningFailure::NoAllocation);
             }
 
@@ -469,6 +471,8 @@ final class ServerProvisioner
         }
 
         if ($placement->nodeIds === []) {
+            $this->logDenied($actor, null, 'create', 'no_viable_node_found');
+
             throw new ProvisioningException(ProvisioningFailure::NoNode);
         }
 
@@ -479,6 +483,8 @@ final class ServerProvisioner
                 ->setPorts($settings->ports)
                 ->handle();
         } catch (NoViableAllocationException) {
+            $this->logDenied($actor, null, 'create', 'no_viable_allocation_found');
+
             throw new ProvisioningException(ProvisioningFailure::NoAllocation);
         }
     }
@@ -520,7 +526,7 @@ final class ServerProvisioner
         }
     }
 
-    private function assertNodeHasRoom(Server $server, ResourceAmounts $growth): void
+    private function assertNodeHasRoom(User $actor, Server $server, ResourceAmounts $growth): void
     {
         if ($growth->isZero()) {
             return;
@@ -541,6 +547,8 @@ final class ServerProvisioner
         }
 
         if (!$node->isViable($growth->memory, $growth->disk, $growth->cpu)) {
+            $this->logDenied($actor, $server, 'resize', 'node_full');
+
             throw new ProvisioningException(ProvisioningFailure::NodeFull);
         }
     }

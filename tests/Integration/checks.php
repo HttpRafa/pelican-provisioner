@@ -605,6 +605,17 @@ check('so is growing past the node', array_map(fn (array $size): string => outco
 check('and changes nothing', Server::query()->findOrFail($server->id)->only(['cpu', 'memory', 'disk']), ['cpu' => 10, 'memory' => 100, 'disk' => 64]);
 check('growing within the node works', outcome(fn () => resize($server, 10, 200, 64)), 'allowed');
 check('and is saved', Server::query()->findOrFail($server->id)->memory, 200);
+$refusals = fn (): array => array_map(fn (string $line): int => substr_count($panelLog(), $line), [
+    'Refused create for alice (no_viable_node_found).',
+    'Refused resize for alice on server "v" (node_full).',
+    'Refused create for alice (no_viable_allocation_found).',
+]);
+$before = $refusals();
+outcome(fn () => create_server('u', $allowedEgg, ...$tooLarge[0]));
+outcome(fn () => resize($server, 401, 200, 64));
+config()->set('pelican-provisioner.deployment_ports', '30000-30010');
+outcome(fn () => create_server('u', $allowedEgg));
+check('the panel log says who found no node, no room, or no port', array_map(fn (int $now, int $then): int => $now - $then, $refusals(), $before), [1, 1, 1]);
 Server::query()->whereKey($server->id)->update(['memory' => 5000]);
 check('shrinking on an overfull node stays possible', outcome(fn () => resize($server, 10, 4000, 64)), 'allowed');
 Server::query()->whereKey($server->id)->update(['memory' => 5000]);
