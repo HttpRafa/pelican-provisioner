@@ -39,9 +39,11 @@ use Illuminate\Cache\ArrayStore;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionCommitting;
+use Illuminate\Database\PostgresConnection;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Events\RequestSending;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Http\Request;
@@ -75,6 +77,7 @@ use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
 use PelicanProvisioner\PelicanProvisionerPlugin;
 use PelicanProvisioner\Services\NamedLock;
+use PelicanProvisioner\Services\PlacementLock;
 use PelicanProvisioner\Services\QuotaAccess;
 use PelicanProvisioner\Services\UsageQuery;
 use PelicanProvisioner\Services\UserLock;
@@ -919,6 +922,52 @@ node_answers(500);
 check('a refused create fails', outcome(fn () => create_server('pl6', $allowedEgg)), 'unknown_server_creation_error');
 check('and does not delete an older server that lost the same port', Server::query()->pluck('name')->all(), ['pl5']);
 
+section('While another change keeps a row locked');
+
+// The panel does that during a slow call, for example to a node for a new token or a backup. The wait set here is shorter than the usual 50 seconds, so a failing check does not take minutes.
+reset_state(['allowed_eggs' => $usableEggs]);
+ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 200, 'memory' => 2048, 'disk' => 10240, 'server_limit' => 3]);
+$server = mark_installed(create_server('rl1', $allowedEgg));
+as_user('bob');
+$otherServer = mark_installed(create_server('rl2', $allowedEgg));
+$neighbor = DB::connection('neighbor');
+$rowWait = fn (): int => (int) DB::scalar('SELECT @@SESSION.innodb_lock_wait_timeout');
+$usualRowWait = $rowWait();
+DB::statement('SET SESSION innodb_lock_wait_timeout = 4');
+/** @return array{string, bool, int} The outcome, whether it came in time, and the wait on the connection afterwards. */
+$inTime = function (string $username, callable $action, int $seconds = 3) use ($rowWait): array {
+    as_user($username);
+    $start = microtime(true);
+    $outcome = outcome($action);
+
+    return [$outcome, microtime(true) - $start < $seconds, $rowWait()];
+};
+$neighbor->beginTransaction();
+$neighbor->table('nodes')->where('id', $server->node_id)->update(['description' => 'New token']);
+check('a resize that needs the node soon gives up', $inTime('alice', fn () => resize($server, 20, 128, 64)), ['busy', true, 4]);
+// The panel tries to save a new server five times.
+check('and so does a create', $inTime('alice', fn () => create_server('rl3', $allowedEgg), 10), ['busy', true, 4]);
+check('and another user can still make a change', $inTime('bob', fn () => resize($otherServer, 5, 64, 64)), ['allowed', true, 4]);
+$neighbor->rollBack();
+$neighbor->beginTransaction();
+$neighbor->table('servers')->where('id', $server->id)->update(['description' => 'Backup']);
+check('a resize of a locked server soon gives up', $inTime('alice', fn () => resize($server, 5, 64, 64)), ['busy', true, 4]);
+check('and another user can still create', $inTime('bob', fn () => create_server('rl4', $allowedEgg)), ['allowed', true, 4]);
+$neighbor->rollBack();
+check('nothing was saved by the refused changes', [Server::query()->orderBy('id')->pluck('name')->all(), $server->refresh()->cpu], [['rl1', 'rl2', 'rl4'], 10]);
+check('both work once the rows are free', [$inTime('alice', fn () => resize($server, 20, 128, 64)), $inTime('alice', fn () => create_server('rl5', $allowedEgg))], [['allowed', true, 4], ['allowed', true, 4]]);
+node_answers(500);
+$waitDuringCall = null;
+Event::listen(RequestSending::class, function () use (&$waitDuringCall, $rowWait): void {
+    $waitDuringCall ??= $rowWait();
+});
+check('the usual wait is back after a create that the node refuses', $inTime('bob', fn () => create_server('rl6', $allowedEgg)), ['unknown_server_creation_error', true, 4]);
+check('and already while the node is called', $waitDuringCall, 4);
+node_answers(204);
+DB::statement('SET SESSION innodb_lock_wait_timeout = '.$usualRowWait);
+DB::purge('neighbor');
+ResourceQuota::query()->where('user_id', $bob->id)->delete();
+
 section('Removing a server while the database is locked');
 
 // SQLite refuses a write at once while another process writes. This suite runs on MariaDB, so the error is thrown here instead, for the next $left queries that match, before or after they ran.
@@ -1036,7 +1085,7 @@ remove_all_servers();
 // Saved through another connection, because the failed create would roll it back on its own.
 config()->set('database.connections.neighbor', config('database.connections.'.config('database.default')));
 $refuse = ['query' => 'insert into `servers`*', 'after' => false, 'left' => 5, 'meanwhile' => fn () => DB::connection('neighbor')->table('servers')->insertOrIgnore($foreignServer)];
-check('a create that could not save its server keeps the one an administrator just put on the same port', [outcome(fn () => create_server('new', $allowedEgg)), $leftBehind()], ['unknown_server_creation_error', [0, ['foreign'], 0]]);
+check('a create that could not save its server keeps the one an administrator just put on the same port', [outcome(fn () => create_server('new', $allowedEgg)), $leftBehind()], ['busy', [0, ['foreign'], 0]]);
 DB::purge('neighbor');
 
 reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
@@ -2343,6 +2392,32 @@ $defaultStore = config('cache.default');
 config()->set(['cache.stores.unreachable' => ['driver' => 'unreachable'], 'cache.default' => 'unreachable']);
 check('a lock that cannot be released does not undo the work', outcome(fn () => $lock->run(987657, fn (): string => 'ran')), 'allowed');
 config()->set('cache.default', $defaultStore);
+
+// PostgreSQL has its own setting for the wait, and Laravel does not know the error that follows.
+$postgres = new class(fn () => null, config: ['driver' => 'pgsql']) extends PostgresConnection
+{
+    public string $wait = '7s';
+
+    public function scalar($query, $bindings = [], $useReadPdo = true)
+    {
+        return $this->wait;
+    }
+
+    public function statement($query, $bindings = [])
+    {
+        $this->wait = $bindings[0];
+
+        return true;
+    }
+};
+$waitUnderLock = (new PlacementLock(new NamedLock($postgres, app('cache')), $postgres))->run(fn (): string => $postgres->wait);
+check('PostgreSQL waits only briefly for a row under the placement lock', [$waitUnderLock, $postgres->wait], ['1s', '7s']);
+reset_state(['allowed_eggs' => $usableEggs]);
+$refuse = ['query' => 'insert into `servers`*', 'after' => false, 'left' => 1, 'meanwhile' => fn () => throw new class('SQLSTATE[55P03]: Lock not available') extends PDOException
+{
+    protected $code = '55P03';
+}];
+check('and its error is reported as busy', [outcome(fn () => create_server('pg', $allowedEgg)), $leftBehind()], ['busy', [0, [], 0]]);
 
 section('Installing over an older version');
 
