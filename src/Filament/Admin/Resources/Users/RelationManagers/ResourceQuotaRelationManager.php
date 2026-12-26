@@ -63,7 +63,11 @@ class ResourceQuotaRelationManager extends RelationManager
             ->toolbarActions([
                 CreateAction::make()
                     ->createAnother(false)
-                    ->visible(fn (): bool => !$this->hasOverride())
+                    // A hidden action ends without a word when it is submitted, so it stays while its dialog is open.
+                    ->visible(fn (): bool => !$this->hasOverride() || ($this->mountedActions[0]['name'] ?? null) === 'create')
+                    ->failureNotificationTitle(trans('pelican-provisioner::strings.admin.already_has_override'))
+                    ->beforeFormFilled($this->stopIfOverridden(...))
+                    ->before($this->stopIfOverridden(...))
                     ->authorize(fn (): bool => $this->canManageOwner('create', ResourceQuota::class)),
                 $this->banAction(),
                 $this->liftAction(),
@@ -80,6 +84,15 @@ class ResourceQuotaRelationManager extends RelationManager
             ...ResourceQuotaResource::limitFields(),
             ...ResourceQuotaResource::allowlistFields(),
         ]);
+    }
+
+    /** Another administrator may have added one while this page or the dialog was open. */
+    private function stopIfOverridden(CreateAction $action): void
+    {
+        if ($this->hasOverride()) {
+            $action->sendFailureNotification();
+            $action->cancel();
+        }
     }
 
     private function banAction(): Action

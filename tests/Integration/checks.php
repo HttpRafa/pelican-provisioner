@@ -1624,6 +1624,24 @@ $userErrors = fn (string $page, User $user): array => Livewire::actingAs(as_user
     ->errors()->get('mountedActions.0.data.user_id');
 check('a second override for a user is refused in plain words', $userErrors(ManageResourceQuotas::class, $alice), ['This user already has an override.']);
 check('and so is a second ban', $userErrors(ManageQuotaBans::class, $bob), ['This user is already banned.']);
+$addOnUserPage = fn () => Livewire::actingAs(as_user('admin'))->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]);
+$page = $addOnUserPage()->call('mountAction', 'create', [], ['table' => true])
+    ->set('mountedActions.0.data.cpu', 1)
+    ->set('mountedActions.0.data.memory', 2)
+    ->set('mountedActions.0.data.disk', 3)
+    ->set('mountedActions.0.data.server_limit', 4);
+$stalePage = $addOnUserPage();
+ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 9, 'memory' => 9, 'disk' => 9]);
+check('an override that someone else added first is kept, and the user page says so', [
+    notified(fn () => $page->call('callMountedAction'), 'title'),
+    $page->get('mountedActions'),
+    ResourceQuota::query()->where('user_id', $bob->id)->pluck('cpu')->all(),
+], [['This user already has an override.'], [], [9]]);
+check('also when the dialog was not open yet', [
+    notified(fn () => $stalePage->call('mountAction', 'create', [], ['table' => true]), 'title'),
+    $stalePage->get('mountedActions'),
+], [['This user already has an override.'], []]);
+ResourceQuota::query()->where('user_id', $bob->id)->delete();
 ActivityLog::query()->where('id', '>', $lastEntry)->delete();
 reset_state();
 Filament::setCurrentPanel(Filament::getPanel('app'));
