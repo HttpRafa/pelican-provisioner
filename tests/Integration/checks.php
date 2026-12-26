@@ -1801,6 +1801,7 @@ reset_state(['allowed_eggs' => $usableEggs]);
 $openCreateForm($allowedEgg, 'form-sizes')->set('data.memory', 111)->set('data.disk', 2222)->call('save');
 $server = Server::query()->where('name', 'form-sizes')->first();
 check('each size of the form reaches the server as what it is', $server?->only(['cpu', 'memory', 'disk']), ['cpu' => 10, 'memory' => 111, 'disk' => 2222]);
+check('and the new server runs the install script of its egg', $server?->skip_scripts, false);
 $sizesIn = fn (string $html): array => preg_match_all('/\b(\d+(?=%| Mi?B)|Unlimited)/', strip_tags($html), $matches) ? $matches[1] : [];
 check('the widget shows what is used, the limit, and what is left of each', $sizesIn(Livewire::actingAs($alice)->test(QuotaOverview::class)->html()), ['10', '200', '190', '111', '2048', '1937', '2222', '10240', '8018']);
 $tooMuch = $openCreateForm($allowedEgg, 'form-too-much')->set('data.cpu', 191)->set('data.memory', 1938)->set('data.disk', 8019)->call('save')->errors();
