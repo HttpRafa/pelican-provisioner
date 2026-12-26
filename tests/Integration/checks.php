@@ -138,6 +138,9 @@ Plugin::query()->insert(['id' => 'subdomains', 'name' => 'Subdomains', 'status' 
 reset_state(['allowed_eggs' => (string) $allowedEgg, 'subdomain_limit' => '4']);
 create_server('b5', $allowedEgg);
 check('the subdomain limit reaches the server', (int) Server::query()->where('name', 'b5')->value('subdomain_limit'), 4);
+Plugin::query()->whereKey('subdomains')->update(['status' => 'disabled']);
+create_server('b6', $allowedEgg);
+check('but not while that plugin is disabled', (int) Server::query()->where('name', 'b6')->value('subdomain_limit'), 0);
 Plugin::query()->whereKey('subdomains')->delete();
 Schema::table('servers', fn (Blueprint $table) => $table->dropColumn('subdomain_limit'));
 
