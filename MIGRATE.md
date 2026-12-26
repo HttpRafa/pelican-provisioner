@@ -43,4 +43,4 @@ Copy the quotas before you uninstall the official plugin. Uninstalling it rolls 
    DROP TABLE IF EXISTS user_resource_limits;
    ```
 
-6. Open this plugin's settings and enter your values again. The official plugin's `UCS_*` environment values are not read. An empty egg list allowed every egg in the official plugin and allows none here, so choose your eggs or turn on Allow every egg.
+6. Open this plugin's settings and enter your values again. The official plugin's `UCS_*` environment values are not read. An empty egg list allowed every egg in the official plugin and allows none here, so choose your eggs or turn on Allow every egg. For **Extra allocations per server**, enter one less than before, because the official plugin counts a server's first port and this one does not. `0` stays `0`.
