@@ -1,6 +1,6 @@
 # Pelican Provisioner
 
-Users can create, resize, and optionally delete their own servers. CPU, memory, disk, and server count stay inside limits an administrator sets. Subusers cannot spend or change someone else's quota.
+Users can create, resize, and optionally delete their own servers. CPU, memory, disk, and server count stay inside limits an administrator sets. Disk means the size a server is given, not the files it already stores. Subusers cannot spend or change someone else's quota.
 
 The plugin loads on Pelican 1.0.0-rc.2 and later 1.x releases. The installed folder must be named `pelican-provisioner`.
 
@@ -44,6 +44,8 @@ Databases, extra allocations, backups, and subdomains are separate limits in the
 Resizing is on by default. Deleting stays off until it is enabled in the plugin settings. Only the server owner can open the resources page or delete from it. A suspended server, one that is still installing, or one that is being transferred cannot be resized or deleted here. A server whose installation failed cannot be resized, but its owner can still delete it when deleting is enabled. With resizing switched off and deleting on, the page only offers the delete button. Keeping or reducing a size is allowed even when the owner is over quota. A resize cannot grow past what the node allows.
 
 That does not cover a size of `0` under a finite quota. A server that is unlimited on such a resource can only be resized if that resource gets a size that fits the quota in the same change. Other unlimited servers do not prevent this, so several can be limited one after the other.
+
+Reducing the disk is not checked against the files already on the node. A server over its new size stops and cannot start until enough files are deleted or its disk is increased. Its files stay while the freed size can go to another server, so a user can store more than their disk quota. If users can resize, set a finite server limit to cap that.
 
 Creating is limited to 10 attempts per user in 10 minutes. Resizing and deleting share a limit of 30. If the panel runs on more than one machine, use Redis for the cache so that limit is shared. If the panel sends webhooks, do not use the `sync` queue: a slow webhook would hold up other users who create or resize at the same time.
 
