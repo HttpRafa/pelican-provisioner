@@ -424,7 +424,7 @@ class CreateServerPage extends Page
     }
 
     /**
-     * A toggle holds the number 1 or 0, which the rule "string" refuses. The service checks the stored text against every rule.
+     * A switched toggle sends true or false, which rules such as "string" and "numeric" refuse although the stored 1 or 0 is valid. The service checks the stored text against every rule.
      *
      * @return list<string>
      */
@@ -434,7 +434,7 @@ class CreateServerPage extends Page
             return [];
         }
 
-        return array_values($this->isToggle($variable) ? array_diff($variable->rules, ['string']) : $variable->rules);
+        return array_values($this->isToggle($variable) ? array_intersect($variable->rules, ['required', 'nullable', 'boolean']) : $variable->rules);
     }
 
     /** Asks a separate field, because the one on the page would read its rules from here and never finish. */
