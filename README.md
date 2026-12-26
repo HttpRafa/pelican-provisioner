@@ -1,6 +1,6 @@
 # Pelican Provisioner
 
-Users can create, resize, and optionally delete their own servers. CPU, memory, disk, and server count stay inside limits an administrator sets. Subusers cannot spend or change someone else's quota.
+Users can create, resize, and optionally delete their own servers. CPU, memory, disk, and server count stay inside limits an administrator sets. Disk means the size a server is given, not the files it already stores. Subusers cannot spend or change someone else's quota.
 
 The plugin loads on Pelican 1.0.0-rc.2 and later 1.x releases. The installed folder must be named `pelican-provisioner`.
 
@@ -10,7 +10,7 @@ Moving quotas from the official user-creatable-servers plugin, or upgrading from
 
 Import the zip from the [releases page](https://github.com/HttpRafa/pelican-provisioner/releases), or copy this directory to `plugins/pelican-provisioner`. Then install it from the plugin list or with `php artisan p:plugin:install`.
 
-The panel finds new releases through the update manifest on that page and offers them in the plugin list. An update keeps overrides, bans, and settings. While it runs, pages can fail for a few seconds. If the plugin list shows the plugin as crashed afterwards, enable it again. To update by copying, delete the old folder first, copy the new one, and install it again. Files that a new version removed would otherwise stay. Uninstalling drops every override and ban. Versions up to 0.3.0 are not offered updates. Upgrade them as described in [MIGRATE.md](MIGRATE.md).
+The panel finds new releases through the update manifest on that page and offers them in the plugin list. An update keeps overrides, bans, and settings. While it runs, pages can fail for a few seconds. If the plugin list shows the plugin as crashed afterwards, enable it again. If every page fails, restart the panel container or run `php artisan filament:optimize-clear`, then enable the plugin again. To update by copying, delete the old folder first, copy the new one, and install it again. Files that a new version removed would otherwise stay. Uninstalling drops every override and ban. Versions up to 0.3.0 are not offered updates. Upgrade them as described in [MIGRATE.md](MIGRATE.md).
 
 ## Configure
 
@@ -32,7 +32,7 @@ A row in Quotas replaces the default for that user. Deleting the row returns the
 
 Ban a user from their user page or the Bans list to stop them creating, resizing, and deleting, even when a default or an override exists. The override stays. Lifting the ban restores it. A ban applies to one account. While a default is saved, a banned user who still has a server can invite another address, and that new account gets the default. To rule this out, leave the default empty and give each user an override.
 
-Root administrators can manage overrides and bans. Other roles need the Provisioner Quota and Provisioner Quota Ban permissions. They cannot manage a root administrator's override or ban, and they only see email addresses if they can also list users. A role limited to some nodes can only name those nodes in an override, and cannot delete an override that names another one or change its node access. It can still return any other override to the global rules, also a replace list that leaves out nodes it cannot access. To keep a user off such a node, use Remove and name it.
+Root administrators can manage overrides and bans. Other roles need the Provisioner Quota and Provisioner Quota Ban permissions. They cannot manage a root administrator's override or ban, and they only see email addresses if they can also list users. The permissions also cover the administrator's own account, so whoever has them can raise their own quota and lift their own ban. A role limited to some nodes can only name those nodes in an override, and cannot delete an override that names another one or change its node access. It can still return any other override to the global rules, also a replace list that leaves out nodes it cannot access. To keep a user off such a node, use Remove and name it.
 
 The override form starts empty, so every limit is a choice.
 
@@ -45,7 +45,9 @@ Resizing is on by default. Deleting stays off until it is enabled in the plugin 
 
 That does not cover a size of `0` under a finite quota. A server that is unlimited on such a resource can only be resized if that resource gets a size that fits the quota in the same change. Other unlimited servers do not prevent this, so several can be limited one after the other.
 
-Creating is limited to 10 attempts per user in 10 minutes. Resizing and deleting share a limit of 30. If the panel runs on more than one machine, use Redis for the cache so that limit is shared. If the panel sends webhooks, do not use the `sync` queue: a slow webhook would hold up other users who create or resize at the same time.
+Reducing the disk is not checked against the files already on the node. A server over its new size stops and cannot start until enough files are deleted or its disk is increased. Its files stay while the freed size can go to another server, so a user can store more than their disk quota. If users can resize, set a finite server limit to cap that.
+
+Creating is limited to 10 attempts per user in 10 minutes. Resizing and deleting share a limit of 30. If the panel runs on more than one machine, use Redis for the cache so that limit is shared. Do not use the `sync` queue: a slow webhook or node would hold up other users who create or resize at the same time.
 
 Locks stop two changes at the same time from both using the last of a quota, a port, or the room on a node. With MySQL or MariaDB they are held in the database. With any other database they are held in the cache, so several web servers need a shared one such as Redis. SQLite is fine for small panels, but busy panels should use MariaDB or MySQL, because SQLite allows only one writer at a time, and creating a server can then fail and has to be repeated. Database clusters such as Galera or Percona XtraDB are not supported, because these locks (`GET_LOCK`) only work inside one database server.
 
