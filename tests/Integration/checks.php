@@ -5,50 +5,76 @@ declare(strict_types=1);
 require __DIR__.'/bootstrap.php';
 
 use App\Enums\ServerState;
+use App\Filament\Admin\Resources\Plugins\Pages\ListPlugins;
 use App\Filament\Admin\Resources\Users\Pages\EditUser;
+use App\Filament\Admin\Resources\Users\Pages\ViewUser;
 use App\Filament\App\Resources\Servers\Pages\ListServers;
 use App\Models\ActivityLog;
 use App\Models\Allocation;
 use App\Models\Egg;
+use App\Models\EggVariable;
 use App\Models\Node;
+use App\Models\NodeRole;
+use App\Models\Plugin;
 use App\Models\Role;
 use App\Models\Server;
+use App\Models\ServerTransfer;
 use App\Models\Subuser;
 use App\Models\User;
 use App\Services\Users\UserCreationService;
 use Dotenv\Dotenv;
+use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
+use Filament\Pages\Page;
+use Filament\Panel;
+use Illuminate\Cache\ArrayLock;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use PelicanProvisioner\Domain\ProvisioningException;
 use PelicanProvisioner\Domain\QuotaResource;
 use PelicanProvisioner\Domain\QuotaViolationException;
+use PelicanProvisioner\Domain\ResourceAmounts;
+use PelicanProvisioner\Domain\SettingsSanitizer;
+use PelicanProvisioner\Filament\Admin\AdminAudience;
 use PelicanProvisioner\Filament\Admin\Resources\QuotaBans\Pages\ManageQuotaBans;
 use PelicanProvisioner\Filament\Admin\Resources\QuotaBans\QuotaBanResource;
 use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\Pages\ManageResourceQuotas;
 use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\ResourceQuotaResource;
 use PelicanProvisioner\Filament\Admin\Resources\Users\RelationManagers\ResourceQuotaRelationManager;
 use PelicanProvisioner\Filament\App\Pages\CreateServerPage;
+use PelicanProvisioner\Filament\App\Widgets\QuotaOverview;
+use PelicanProvisioner\Filament\Components\Actions\CreateServerAction;
 use PelicanProvisioner\Filament\Server\Pages\ServerResourcePage;
 use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
 use PelicanProvisioner\PelicanProvisionerPlugin;
+use PelicanProvisioner\Services\NamedLock;
 use PelicanProvisioner\Services\QuotaAccess;
 use PelicanProvisioner\Services\UsageQuery;
 use PelicanProvisioner\Services\UserLock;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\PermissionRegistrar;
+use Symfony\Component\Process\Process;
 
 $eggs = Egg::query()->pluck('id', 'name');
 $allowedEgg = (int) $eggs['Audit Allowed'];
 $optionalEgg = (int) $eggs['Audit Optional'];
 $bigNumberEgg = (int) $eggs['Audit Big Number'];
 $forbiddenEgg = (int) $eggs['Audit Forbidden'];
+$unusualEgg = (int) $eggs['Audit Unusual Names'];
+$toggleEgg = (int) $eggs['Audit Toggles'];
 $usableEggs = implode(',', [$allowedEgg, $optionalEgg, $bigNumberEgg]);
 
 $alice = User::query()->where('username', 'alice')->firstOrFail();
@@ -75,6 +101,31 @@ check('locked and hidden variables keep their defaults', stored_environment($ser
 ]);
 check('an egg outside the list is refused', outcome(fn () => create_server('c', $forbiddenEgg)), 'egg_not_allowed');
 
+reset_state(['allowed_eggs' => (string) $allowedEgg, 'allocation_limit' => '1']);
+$server = Server::query()->findOrFail(create_server('b2', $allowedEgg)->id);
+// The panel's own condition for offering another port.
+$canAddPort = fn (): bool => $server->allocations()->count() < $server->allocation_limit;
+check('one extra allocation leaves room for one more port', $canAddPort(), true);
+Allocation::query()->where('node_id', $server->node_id)->whereNull('server_id')->firstOrFail()->update(['server_id' => $server->id]);
+check('and for no second one', $canAddPort(), false);
+
+reset_state(['allowed_eggs' => (string) $allowedEgg, 'allocation_limit' => '4294967295']);
+check('the largest value still fits the column', Server::query()->findOrFail(create_server('b3', $allowedEgg)->id)->allocation_limit, ResourceAmounts::ABSOLUTE_MAX);
+
+reset_state(['allowed_eggs' => (string) $allowedEgg, 'database_limit' => '2', 'backup_limit' => '3']);
+$server = Server::query()->findOrFail(create_server('b4', $allowedEgg)->id);
+check('the database and backup limits reach the server', [$server->database_limit, $server->backup_limit], [2, 3]);
+check('and it gets no swap, which no quota counts', [$server->swap, (bool) $server->oom_killer], [0, false]);
+
+// The column and the plugin that the panel's subdomains plugin would bring.
+Schema::table('servers', fn (Blueprint $table) => $table->unsignedInteger('subdomain_limit')->default(0));
+Plugin::query()->insert(['id' => 'subdomains', 'name' => 'Subdomains', 'status' => 'enabled']);
+reset_state(['allowed_eggs' => (string) $allowedEgg, 'subdomain_limit' => '4']);
+create_server('b5', $allowedEgg);
+check('the subdomain limit reaches the server', (int) Server::query()->where('name', 'b5')->value('subdomain_limit'), 4);
+Plugin::query()->whereKey('subdomains')->delete();
+Schema::table('servers', fn (Blueprint $table) => $table->dropColumn('subdomain_limit'));
+
 reset_state(['allow_all_eggs' => 'true']);
 check('allowing every egg is an explicit switch', outcome(fn () => create_server('d', $forbiddenEgg)), 'allowed');
 
@@ -99,7 +150,39 @@ check('a float from a number field is stored as written', stored_environment($se
 reset_state(['allowed_eggs' => $usableEggs]);
 $server = create_server('i', $optionalEgg, rows: [['env_variable' => 'OPTIONAL_FLAG', 'variable_value' => null]]);
 check('a blank optional field is stored empty', stored_environment($server)['OPTIONAL_FLAG'], '');
+$hidden = EggVariable::query()->where('egg_id', $allowedEgg)->where('env_variable', 'HIDDEN_TOKEN');
+$hidden->clone()->update(['user_editable' => true]);
+$server = create_server('i2', $allowedEgg, rows: [
+    ['env_variable' => 'LOCKED_PATH', 'variable_value' => '/mine'],
+    ['env_variable' => 'HIDDEN_TOKEN', 'variable_value' => 'mine'],
+]);
+check('a value for a locked or a hidden variable is ignored', Arr::only(stored_environment($server), ['HIDDEN_TOKEN', 'LOCKED_PATH']), ['HIDDEN_TOKEN' => 'hidden-default-secret', 'LOCKED_PATH' => '/defaults']);
+$hidden->clone()->update(['user_editable' => false]);
+$hidden->clone()->update(['default_value' => '']);
+Filament::setCurrentPanel(Filament::getPanel('app'));
+$createThroughForm = fn () => Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', 'hidden')
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', 64)
+    ->set('data.disk', 64)
+    ->call('save');
+check('a hidden required variable without a default is not blamed on the user', notified($createThroughForm), ['This egg needs a startup value that you cannot set. Ask an administrator.']);
+$hidden->clone()->update(['default_value' => 'hidden-default-secret', 'rules' => json_encode(['required', 'integer'])]);
+check('nor one with an invalid default', outcome(fn () => create_server('j2', $allowedEgg)), 'invalid_fixed_variables');
+$hidden->clone()->update(['rules' => json_encode(['required', 'string'])]);
+$panelLog = fn (): string => implode('', array_map(fn (string $file): string => (string) file_get_contents($file), glob('/var/www/html/storage/logs/*.log') ?: []));
+$logs = $panelLog();
+check('the panel log names the variable', substr_count($logs, 'variables the user cannot change: HIDDEN_TOKEN.'), 2);
+check('and not its value', str_contains($logs, 'hidden-default-secret'), false);
 check('a blank required field is refused', outcome(fn () => create_server('j', $allowedEgg, rows: [['env_variable' => 'SERVER_JAR', 'variable_value' => null]])), 'invalid_variables');
+
+reset_state(['allowed_eggs' => (string) $unusualEgg]);
+$server = create_server('j2', $unusualEgg, rows: [
+    ['env_variable' => 'MOD-ID', 'variable_value' => '42'],
+    ['env_variable' => '2FA_CODE', 'variable_value' => 'abc'],
+]);
+check('names with a dash or a leading digit keep what was typed', stored_environment($server), ['2FA_CODE' => 'abc', 'MOD-ID' => '42']);
 
 section('Creating: egg and node access per quota');
 
@@ -133,6 +216,9 @@ check('replace mode with a list allows only that list', $createOn('eo2', $allowe
 reset_state(['allowed_eggs' => (string) $allowedEgg]);
 check('without a node mode a submitted node is refused', $createOn('nn1', $allowedEgg, $publicNode), 'node_not_allowed');
 check('and the panel picks a tagged public node', [$createOn('nn2', $allowedEgg, null), $placedOn('nn2')], ['allowed', 'Public Tagged']);
+Node::query()->whereKey($publicNode)->update(['maintenance_mode' => true]);
+check('but not while it is in maintenance', [$createOn('nn3', $allowedEgg, null), $placedOn('nn3')], ['no_viable_node_found', null]);
+Node::query()->whereKey($publicNode)->update(['maintenance_mode' => false]);
 
 reset_state(['allowed_eggs' => (string) $allowedEgg]);
 $access(['node_mode' => 'additive', 'allowed_node_ids' => json_encode([$privateNode])]);
@@ -151,6 +237,15 @@ check('replace mode refuses the tagged node it left out', $createOn('no2', $allo
 
 as_user('alice');
 Filament::setCurrentPanel(Filament::getPanel('app'));
+$offered = function () use ($alice, $allowedEgg): array {
+    $page = Livewire::actingAs($alice)->test(CreateServerPage::class)->set('data.egg_id', $allowedEgg)->set('data.cpu', 10)->set('data.memory', 64)->set('data.disk', 64);
+
+    return array_keys((new ReflectionMethod($page->instance(), 'nodeOptions'))->invoke($page->instance(), 10, 64, 64));
+};
+Node::query()->whereKey($untaggedNode)->update(['maintenance_mode' => true]);
+check('a chosen node in maintenance is refused and not offered', [$createOn('nm1', $allowedEgg, $untaggedNode), $offered()], ['node_not_allowed', []]);
+Node::query()->whereKey($untaggedNode)->update(['maintenance_mode' => false]);
+check('and offered again afterwards', $offered(), [$untaggedNode]);
 $page = Livewire::actingAs($alice)->test(CreateServerPage::class)
     ->set('data.name', 'form-node')
     ->set('data.egg_id', $allowedEgg)
@@ -160,7 +255,170 @@ $page = Livewire::actingAs($alice)->test(CreateServerPage::class)
     ->set('data.node_id', $untaggedNode)
     ->call('save');
 check('the create form places the server on the chosen node', $placedOn('form-node'), 'Public Untagged');
+$access(['node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$publicNode]), 'cpu' => 1000, 'memory' => 100000, 'disk' => 100000]);
+$nodeError = fn (?int $memory): ?string => Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', 'form-full')
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', $memory)
+    ->set('data.disk', 64)
+    ->call('save')
+    ->errors()->toArray()['data.node_id'][0] ?? null;
+check('the form says when no node has room', $nodeError(50000), 'No node with free space is available. Ask an administrator.');
+check('and asks for a node when one has room or a size is missing', [$nodeError(64), $nodeError(null)], ['The node field is required.', 'The node field is required.']);
+/** Chooses a node while the size fits, then changes the memory and saves. */
+$chosenNodeError = fn (int $node, ?int $memory, bool $maintenance = false): ?string => tap(Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', 'form-chosen')
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', 64)
+    ->set('data.disk', 64)
+    ->set('data.node_id', $node), fn () => Node::query()->whereKey($node)->update(['maintenance_mode' => $maintenance]))
+    ->set('data.memory', $memory)
+    ->call('save')
+    ->errors()->toArray()['data.node_id'][0] ?? null;
+check('the form says when the chosen node has no room for a larger size', $chosenNodeError($publicNode, 50000), 'This node has no room for that size. Choose a smaller value or ask an administrator.');
+check('but does not blame the room when a size is missing, the node went into maintenance or was never offered', [
+    $chosenNodeError($publicNode, null),
+    $chosenNodeError($publicNode, 64, maintenance: true),
+    $chosenNodeError($untaggedNode, 64),
+], array_fill(0, 3, 'The selected node is invalid.'));
+Node::query()->whereKey($publicNode)->update(['maintenance_mode' => false]);
+// More cpu, memory, or disk than the public node has, one at a time.
+$tooLarge = [[401, 64, 64], [10, 5000, 64], [10, 64, 20481]];
+check('a chosen node without room for one resource is refused by the service too', array_map(fn (array $size): string => outcome(fn () => provisioner()->create('nf1', $allowedEgg, ...[...$size, [], $publicNode])), $tooLarge), array_fill(0, 3, 'node_not_allowed'));
 $access(['node_mode' => null, 'allowed_node_ids' => null, 'egg_mode' => null, 'allowed_egg_ids' => null, 'allow_all_eggs' => false]);
+
+reset_state(['allowed_eggs' => (string) $allowedEgg]);
+$access(['node_mode' => 'additive', 'allowed_node_ids' => json_encode([$privateNode])]);
+provisioner()->create('port-holder', $allowedEgg, 10, 64, 64, [], $privateNode);
+$publicPorts = Allocation::query()->where('node_id', $publicNode);
+$publicPorts->clone()->update(['server_id' => Server::query()->where('name', 'port-holder')->value('id')]);
+$saveOn = fn (string $name, ?int $node): array => notified(fn () => Livewire::actingAs($alice)->test(CreateServerPage::class)
+    ->set('data.name', $name)
+    ->set('data.egg_id', $allowedEgg)
+    ->set('data.cpu', 10)
+    ->set('data.memory', 64)
+    ->set('data.disk', 64)
+    ->set('data.node_id', $node)
+    ->call('save'));
+check('a chosen node without a free port is named as the problem', $saveOn('port-public', $publicNode), ['This node has no free port. Choose another node or ask an administrator.']);
+check('and another node in the list still works', [$saveOn('port-private', $privateNode), $placedOn('port-private')], [[], 'Private Tagged']);
+$access(['node_mode' => null, 'allowed_node_ids' => null]);
+check('without a node choice the text stays general', $saveOn('port-none', null), ['No free port is available. Ask an administrator.']);
+$publicPorts->clone()->update(['server_id' => null]);
+
+section('Creating: only the submitted node is checked');
+
+$nodeDefaults = Node::query()->findOrFail($publicNode)->only(['memory', 'disk', 'cpu', 'public', 'maintenance_mode']) + ['tags' => json_encode(['user_creatable_servers'])];
+$privatePorts = Allocation::query()->where('node_id', $privateNode)->orderBy('port')->pluck('port');
+$nodeStates = [
+    'ready' => [],
+    'private' => ['public' => false],
+    'another tag' => ['tags' => json_encode(['other'])],
+    'no tags' => ['tags' => null],
+    'maintenance' => ['maintenance_mode' => true],
+    'memory full' => ['memory' => 63],
+    'disk full' => ['disk' => 63],
+    'cpu full' => ['cpu' => 9],
+    'no free port' => [],
+];
+/** For each state of the public node: what creating on it gives, and whether the form offers it. */
+$submitInEachState = function (array $columns) use ($access, $allowedEgg, $createOn, $nodeDefaults, $nodeStates, $offered, $privatePorts, $publicNode): array {
+    $results = [];
+
+    foreach ($nodeStates as $state => $changes) {
+        reset_state(['allowed_eggs' => (string) $allowedEgg, ...($state === 'no free port' ? ['deployment_ports' => $privatePorts->first().'-'.$privatePorts->last()] : [])]);
+        $access($columns);
+        Node::query()->whereKey($publicNode)->update([...$nodeDefaults, ...$changes]);
+        $results[$state] = [in_array($publicNode, $offered(), true), $createOn('ns', $allowedEgg, $publicNode)];
+    }
+
+    Node::query()->whereKey($publicNode)->update($nodeDefaults);
+
+    return $results;
+};
+$refused = [false, 'node_not_allowed'];
+$rulesForEveryNode = ['maintenance' => $refused, 'memory full' => $refused, 'disk full' => $refused, 'cpu full' => $refused, 'no free port' => [true, 'no_viable_allocation_found']];
+$taggedOnly = ['ready' => [true, 'allowed'], 'private' => $refused, 'another tag' => $refused, 'no tags' => $refused, ...$rulesForEveryNode];
+$namedInQuota = [...$taggedOnly, 'private' => [true, 'allowed'], 'another tag' => [true, 'allowed'], 'no tags' => [true, 'allowed']];
+$nobody = array_fill_keys(array_keys($nodeStates), $refused);
+check('add mode holds a node it does not name to every rule', $submitInEachState(['node_mode' => 'additive', 'allowed_node_ids' => json_encode([$privateNode])]), $taggedOnly);
+check('so does remove mode', $submitInEachState(['node_mode' => 'negative', 'allowed_node_ids' => json_encode([$privateNode])]), $taggedOnly);
+check('a node named in add mode needs no tag', $submitInEachState(['node_mode' => 'additive', 'allowed_node_ids' => json_encode([$publicNode])]), $namedInQuota);
+check('nor does one named in replace mode', $submitInEachState(['node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$publicNode])]), $namedInQuota);
+check('a node named in remove mode is always refused', $submitInEachState(['node_mode' => 'negative', 'allowed_node_ids' => json_encode([$publicNode])]), $nobody);
+check('so is a tagged node that replace mode does not name', $submitInEachState(['node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$privateNode])]), $nobody);
+
+reset_state(['allowed_eggs' => (string) $allowedEgg, 'deployment_tags' => '']);
+$access(['node_mode' => 'negative', 'allowed_node_ids' => null]);
+$results = [];
+foreach ([$publicNode, $untaggedNode, $privateNode, 999999] as $node) {
+    $results[] = $createOn('nt', $allowedEgg, $node);
+}
+check('an empty tag list allows every public node and no other', [$results, $offered()], [['allowed', 'allowed', 'node_not_allowed', 'node_not_allowed'], [$publicNode, $untaggedNode]]);
+
+$loadedNodes = 0;
+Node::retrieved(function () use (&$loadedNodes): void {
+    $loadedNodes++;
+});
+/** @return array{int, int} The queries $action sends and the nodes it loads. */
+$cost = function (callable $action) use (&$loadedNodes): array {
+    $loadedNodes = 0;
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    $action();
+    $queries = count(DB::getQueryLog());
+    DB::disableQueryLog();
+    DB::flushQueryLog();
+
+    return [$queries, $loadedNodes];
+};
+$extraNodes = [];
+/** Half of the extra nodes are tagged and public, the other half are only named in the quota. */
+$costs = function (string $mode) use ($access, $alice, $allowedEgg, $cost, $createOn, $placedOn, $publicNode, &$extraNodes): array {
+    reset_state(['allowed_eggs' => (string) $allowedEgg]);
+    $access(['node_mode' => $mode, 'allowed_node_ids' => json_encode($mode === 'negative' ? [] : [$publicNode, ...$extraNodes])]);
+    // Fills whatever the panel caches on the first create.
+    $createOn('nc0', $allowedEgg, $publicNode);
+    $create = $cost(fn () => check('a create on a submitted node works: '.$mode, $createOn('nc1', $allowedEgg, $publicNode), 'allowed'));
+    $page = Livewire::actingAs($alice)->test(CreateServerPage::class)
+        ->set('data.name', 'nc2')
+        ->set('data.egg_id', $allowedEgg)
+        ->set('data.cpu', 10)
+        ->set('data.memory', 64)
+        ->set('data.disk', 64)
+        ->set('data.node_id', $publicNode);
+    $options = fn (): array => (new ReflectionMethod($page->instance(), 'nodeOptions'))->invoke($page->instance(), 10, 64, 64);
+    (new ReflectionProperty($page->instance(), 'nodeCache'))->setValue($page->instance(), null);
+    $form = [$cost($options)[0], $cost($options)[0], $cost(fn () => $page->call('save'))[0]];
+    check('and through the form: '.$mode, $placedOn('nc2'), 'Public Tagged');
+
+    return [$create, $form];
+};
+$fewNodes = array_map($costs, ['additive', 'negative', 'overwrite']);
+foreach (range(1, 10) as $number) {
+    $extra = Node::query()->findOrFail($publicNode)->replicate(['uuid', 'daemon_token_id', 'daemon_token'])->forceFill(['name' => 'Extra '.$number, 'public' => $number % 2 === 0]);
+    $extra->save();
+    $extraNodes[] = (int) $extra->id;
+}
+check('ten more nodes cost a create and the form no more queries', array_map($costs, ['additive', 'negative', 'overwrite']), $fewNodes);
+check('the form reads the nodes once per request', array_map(fn (array $costs): bool => $costs[1][1] < $costs[1][0], $fewNodes), [true, true, true]);
+Node::query()->whereKey($extraNodes)->delete();
+reset_state();
+
+section('Creating: invalid stored settings');
+
+$invalidSettings = 'Server creation is turned off because the plugin settings are invalid. Ask an administrator to save them again.';
+$noEggs = 'No eggs are available. Ask an administrator to allow at least one.';
+$eggPlaceholder = fn (): ?string => Livewire::actingAs($alice)->test(CreateServerPage::class)->instance()->form->getComponentByStatePath('egg_id')?->getPlaceholder();
+reset_state(['deployment_ports' => 'abc']);
+check('the button blames invalid settings and not the eggs', CreateServerAction::make()->getTooltip(), $invalidSettings);
+check('so does the egg field', $eggPlaceholder(), $invalidSettings);
+$page = Livewire::actingAs($alice)->test(CreateServerPage::class);
+check('and submitting', [notified(fn () => $page->call('save')), $page->errors()->toArray()], [[$invalidSettings], []]);
+reset_state();
+check('valid settings without an egg still say so', [CreateServerAction::make()->getTooltip(), $eggPlaceholder()], [$noEggs, $noEggs]);
 
 section('Creating: quota and rate limit');
 
@@ -173,7 +431,22 @@ clear_rate_limits();
 foreach ([1, 2, 3] as $number) {
     create_server('o'.$number, $allowedEgg);
 }
+$rowsWritten = [];
+Server::created(function (Server $server) use (&$rowsWritten): void {
+    $rowsWritten[] = $server->name;
+});
 check('over the server limit', outcome(fn () => create_server('p', $allowedEgg)), 'quota_exceeded');
+check('and the server is refused before it is written', $rowsWritten, []);
+
+reset_state(['allowed_eggs' => $usableEggs]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 4]);
+$counted = array_map(fn (int $number): Server => create_server('us'.$number, $allowedEgg), [1, 2, 3, 4]);
+foreach ([[20, 500, 300], [0, 600, 45], [0, 0, 20], [0, 0, 0]] as $index => [$cpu, $memory, $disk]) {
+    Server::query()->whereKey($counted[$index]->id)->update(['cpu' => $cpu, 'memory' => $memory, 'disk' => $disk]);
+}
+check('the usage counts every resource on its own', (array) app(UsageQuery::class)->fresh($alice->id), [
+    'cpu' => 20, 'memory' => 1100, 'disk' => 365, 'servers' => 4, 'unlimitedCpuServers' => 3, 'unlimitedMemoryServers' => 2, 'unlimitedDiskServers' => 1,
+]);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 $last = '';
@@ -197,9 +470,27 @@ foreach (['bob' => 'a subuser', 'admin' => 'a root admin who is not the owner', 
     check("$who cannot delete", outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'http 403');
 }
 
+ResourceQuota::query()->insert(['user_id' => $bob->id, 'cpu' => 0, 'memory' => 0, 'disk' => 0, 'server_limit' => 0]);
+as_user('bob');
+check('a quota of their own does not let a subuser resize or delete it', [
+    outcome(fn () => resize($server, 20, 64, 64)),
+    outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))),
+], ['http 403', 'http 403']);
+ResourceQuota::query()->where('user_id', $bob->id)->delete();
+
 as_user('alice');
 check('the owner can open the resize page', ServerResourcePage::canAccess(), true);
 check('the owner can resize', outcome(fn () => resize($server, 20, 64, 64)), 'allowed');
+use_up_changes($alice);
+check('resizing is rate limited', outcome(fn () => resize($server, 30, 64, 64)), 'rate_limited');
+clear_rate_limits();
+QuotaBan::query()->insert(['user_id' => $alice->id]);
+check('a banned owner cannot resize or delete', [
+    outcome(fn () => resize($server, 30, 64, 64)),
+    outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))),
+], ['http 403', 'http 403']);
+QuotaBan::query()->where('user_id', $alice->id)->delete();
+as_user('alice');
 check('a user with a quota can open the create page', CreateServerPage::canAccess(), true);
 
 as_user('bob');
@@ -217,31 +508,89 @@ clear_rate_limits();
 
 as_user('alice');
 config()->set('pelican-provisioner.can_users_update_servers', 'false');
-check('switching resizing off closes the page', ServerResourcePage::canAccess(), false);
+config()->set('pelican-provisioner.can_users_delete_servers', 'false');
+check('switching resizing and deleting off closes the page', ServerResourcePage::canAccess(), false);
+config()->set('pelican-provisioner.can_users_delete_servers', 'true');
+Filament::setCurrentPanel(Filament::getPanel('server'));
+$page = Livewire::actingAs($alice)->test(ServerResourcePage::class);
+check('with only resizing off it keeps the delete button', [
+    ServerResourcePage::canAccess(),
+    $page->instance()->getAction('delete_server')?->isVisible(),
+    $page->instance()->getAction('save')?->isVisible(),
+    str_contains($page->html(), 'data.memory'),
+], [true, true, false, false]);
+Filament::setCurrentPanel(Filament::getPanel('app'));
 check('switching resizing off stops the service', outcome(fn () => resize($server, 30, 64, 64)), 'http 403');
 config()->set('pelican-provisioner.can_users_update_servers', 'true');
 config()->set('pelican-provisioner.can_users_delete_servers', 'false');
 check('deleting is off by default', outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'http 403');
+Filament::setCurrentPanel(Filament::getPanel('server'));
+check('and the page has no delete button then', Livewire::actingAs($alice)->test(ServerResourcePage::class)->instance()->getAction('delete_server')?->isVisible(), false);
+Filament::setCurrentPanel(Filament::getPanel('app'));
+$settings = config('pelican-provisioner');
+config()->set('pelican-provisioner', null);
+check('without any settings nothing is allowed', [
+    outcome(fn () => create_server('ns', $allowedEgg)),
+    outcome(fn () => resize($server, 30, 64, 64)),
+    outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))),
+], ['invalid_settings', 'http 403', 'http 403']);
+config()->set('pelican-provisioner', $settings);
+config()->set('pelican-provisioner.can_users_delete_servers', 'true');
 
 Server::query()->whereKey($server->id)->update(['owner_id' => $bob->id]);
 as_user('alice');
 check('a former owner cannot resize', outcome(fn () => resize($server, 30, 64, 64)), 'http 403');
+check('nor resize or delete it from a page opened before the change', [
+    outcome(fn () => provisioner()->updateResources(clone $server, 30, 64, 64)),
+    outcome(fn () => provisioner()->delete(clone $server)),
+], ['http 403', 'http 403']);
 Server::query()->whereKey($server->id)->update(['owner_id' => $alice->id]);
 Subuser::query()->where('server_id', $server->id)->delete();
+
+section('Demo mode');
+
+reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
+$server = mark_installed(create_server('demo', $allowedEgg));
+Filament::setCurrentPanel(Filament::getPanel('server'));
+Filament::setTenant($server);
+$adminQuota = ResourceQuota::query()->create(['user_id' => $admin->id, 'cpu' => 0, 'memory' => 0, 'disk' => 0, 'server_limit' => 0]);
+$demo = config('panel.demo');
+config()->set('panel.demo', true);
+
+foreach (['alice' => 'the owner', 'admin' => 'a root admin who owns the server'] as $username => $who) {
+    $actor = as_user($username);
+    $server->forceFill(['owner_id' => $actor->id])->save();
+    check("$who cannot open the create and resize pages", [CreateServerPage::canAccess(), ServerResourcePage::canAccess()], [false, false]);
+    check("$who still sees the quota", QuotaOverview::canView(), true);
+    check("$who cannot create", outcome(fn () => create_server('demo2', $allowedEgg)), 'http 403');
+    check("$who cannot resize", outcome(fn () => resize($server, 20, 64, 64)), 'http 403');
+    check("$who cannot delete", outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'http 403');
+}
+
+check('nothing changed', Server::query()->get(['name', 'cpu'])->map->only(['name', 'cpu'])->all(), [['name' => 'demo', 'cpu' => 10]]);
+config()->set('panel.demo', $demo);
+$adminQuota->delete();
+as_user('alice');
 
 section('Resizing');
 
 reset_state(['allowed_eggs' => $usableEggs]);
-ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 100000]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['cpu' => 1000, 'memory' => 100000, 'disk' => 100000]);
 as_user('alice');
-check('creating above node capacity is refused', outcome(fn () => create_server('u', $allowedEgg, memory: 50000)), 'no_viable_node_found');
+check('creating above node capacity is refused for every resource', array_map(fn (array $size): string => outcome(fn () => create_server('u', $allowedEgg, ...$size)), $tooLarge), array_fill(0, 3, 'no_viable_node_found'));
 $server = mark_installed(create_server('v', $allowedEgg, memory: 100));
-check('growing past the node is refused', outcome(fn () => resize($server, 10, 50000, 64)), 'node_full');
-check('and changes nothing', Server::query()->findOrFail($server->id)->memory, 100);
+check('so is growing past the node', array_map(fn (array $size): string => outcome(fn () => resize($server, ...$size)), [[401, 100, 64], [10, 5000, 64], [10, 100, 20481]]), array_fill(0, 3, 'node_full'));
+check('and changes nothing', Server::query()->findOrFail($server->id)->only(['cpu', 'memory', 'disk']), ['cpu' => 10, 'memory' => 100, 'disk' => 64]);
 check('growing within the node works', outcome(fn () => resize($server, 10, 200, 64)), 'allowed');
 check('and is saved', Server::query()->findOrFail($server->id)->memory, 200);
 Server::query()->whereKey($server->id)->update(['memory' => 5000]);
 check('shrinking on an overfull node stays possible', outcome(fn () => resize($server, 10, 4000, 64)), 'allowed');
+Server::query()->whereKey($server->id)->update(['memory' => 5000]);
+check('so does growing the cpu while the memory shrinks', outcome(fn () => resize($server, 20, 4500, 64)), 'allowed');
+check('and while the memory stays the same', outcome(fn () => resize($server, 30, 4500, 64)), 'allowed');
+check('the overfull memory itself cannot grow', outcome(fn () => resize($server, 30, 4501, 64)), 'node_full');
+check('nor can the cpu grow past the node while the memory shrinks', outcome(fn () => resize($server, 401, 4400, 64)), 'node_full');
+check('the node keeps its own limits', Node::query()->findOrFail($server->node_id)->only(['memory', 'disk', 'cpu']), ['memory' => 4096, 'disk' => 20480, 'cpu' => 400]);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['cpu' => 400]);
@@ -265,6 +614,62 @@ check('the service refuses a resize', outcome(fn () => resize($server, 20, 64, 6
 check('the service refuses a delete', outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'http 403');
 check('the server is still there', Server::query()->whereKey($server->id)->exists(), true);
 
+section('A failed install');
+
+foreach ([ServerState::InstallFailed, ServerState::ReinstallFailed] as $state) {
+    reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
+    $server = create_server('fi', $allowedEgg);
+    $openAs = function (string $username) use ($server): bool {
+        as_user($username);
+        Filament::setTenant(Server::query()->findOrFail($server->id));
+
+        return ServerResourcePage::canAccess();
+    };
+    $removeAs = function (string $username) use ($server): string {
+        as_user($username);
+
+        return outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id)));
+    };
+    Filament::setCurrentPanel(Filament::getPanel('server'));
+
+    check("$state->value: a server that is still installing stays closed", [$openAs('alice'), $removeAs('alice')], [false, 'http 403']);
+
+    Server::query()->whereKey($server->id)->update(['status' => $state->value]);
+    check('someone else cannot open or delete it', [$openAs('bob'), $removeAs('bob')], [false, 'http 403']);
+
+    config()->set('pelican-provisioner.can_users_delete_servers', 'false');
+    check('it stays closed while deleting is switched off', [$openAs('alice'), $removeAs('alice')], [false, 'http 403']);
+    config()->set('pelican-provisioner.can_users_delete_servers', 'true');
+
+    config()->set('pelican-provisioner.can_users_update_servers', 'false');
+    check('the owner reaches the delete button even with resizing switched off', $openAs('alice'), true);
+    config()->set('pelican-provisioner.can_users_update_servers', 'true');
+
+    Node::query()->whereKey($server->node_id)->update(['maintenance_mode' => true]);
+    check('a node under maintenance still blocks it', [$openAs('alice'), $removeAs('alice')], [false, 'http 403']);
+    Node::query()->whereKey($server->node_id)->update(['maintenance_mode' => false]);
+
+    $transfer = ServerTransfer::query()->create(['server_id' => $server->id, 'old_node' => $server->node_id, 'new_node' => $privateNode, 'old_allocation' => $server->allocation_id, 'new_allocation' => $server->allocation_id]);
+    check('and so does a running transfer', [$openAs('alice'), $removeAs('alice')], [false, 'http 403']);
+    $transfer->delete();
+
+    check('the owner cannot resize it', [$openAs('alice'), outcome(fn () => resize($server, 20, 64, 64))], [true, 'http 403']);
+
+    $page = Livewire::actingAs(as_user('alice'))->test(ServerResourcePage::class);
+    check('the page offers the delete button and no resize form', [
+        $page->instance()->getAction('delete_server')?->isVisible(),
+        $page->instance()->getAction('save')?->isVisible(),
+        str_contains($page->html(), 'data.memory'),
+    ], [true, false, false]);
+    check('and says what to do, and only a failed reinstall warns about files that may still exist', [
+        str_contains($page->html(), 'Delete it to get its quota back.'),
+        str_contains($page->html(), 'Its files may still exist'),
+    ], [$state === ServerState::InstallFailed, $state === ServerState::ReinstallFailed]);
+    $page->call('mountAction', 'delete_server')->call('callMountedAction');
+    check('the owner deletes it from the page', Server::query()->whereKey($server->id)->exists(), false);
+    check('and gets the quota and the port back', [app(UsageQuery::class)->fresh($alice->id)->servers, Allocation::query()->whereNotNull('server_id')->count()], [0, 0]);
+}
+
 section('When the node answers with an error');
 
 reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
@@ -280,21 +685,176 @@ check('a refused delete reports a failure', outcome(fn () => provisioner()->dele
 check('and keeps the server', Server::query()->whereKey($server->id)->exists(), true);
 check('a refused sync still saves the new size', str_starts_with(outcome(fn () => resize($server, 20, 64, 64)), 'error RequestException'), true);
 check('and that size is stored', Server::query()->findOrFail($server->id)->cpu, 20);
+$syncFailures = function (): array {
+    $logs = implode('', array_map(fn (string $file): string => (string) file_get_contents($file), glob('/var/www/html/storage/logs/*.log') ?: []));
+    preg_match_all('/Could not sync resource limits.*/', $logs, $matches);
+
+    return $matches[0];
+};
+$lines = $syncFailures();
+check('the panel log names the status the node answered with', count($lines) === 1 && str_contains($lines[0], 'The node did not accept the change (HTTP 500).') && str_contains($lines[0], '"reason":"HTTP 500"'), true);
+$node = Node::query()->findOrFail($server->node_id);
+Node::query()->whereKey($node->id)->update(['daemon_connect' => 1]);
+check('an unreachable node still saves the new size', str_starts_with(outcome(fn () => resize($server, 30, 64, 64)), 'error ConnectionException'), true);
+Node::query()->whereKey($node->id)->update(['daemon_connect' => $node->daemon_connect]);
+$line = $syncFailures()[1] ?? '';
+check('and the log names the connection error without the address', [str_contains($line, '(ConnectionException).'), str_contains($line, '://')], [true, false]);
 node_answers(404);
 check('a 404 on delete means the node has nothing left', outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'allowed');
 check('and removes the panel row', Server::query()->whereKey($server->id)->exists(), false);
+
+section('Placing servers of different users');
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$freeDuringCall = null;
+$startsAfterInstall = null;
+Http::fake(function ($request) use (&$freeDuringCall, &$startsAfterInstall) {
+    $startsAfterInstall ??= $request['start_on_completion'] ?? null;
+    $freeDuringCall ??= (int) DB::selectOne('SELECT IS_FREE_LOCK(?) AS free', [NamedLock::databaseName('pp_placement')])->free;
+
+    return Http::response('', 204);
+});
+check('a create works while the node is watched', outcome(fn () => create_server('pl1', $allowedEgg)), 'allowed');
+Http::swap(new HttpFactory(app('events')));
+check('the placement lock is free again when the node is called', $freeDuringCall, 1);
+check('and the node is told to start the server after the install', $startsAfterInstall, true);
+config()->set('pelican-provisioner.deployment_ports', '30000-30010');
+check('and after a create that found no port', [
+    outcome(fn () => create_server('pl2', $allowedEgg)),
+    (int) DB::selectOne('SELECT IS_FREE_LOCK(?) AS free', [NamedLock::databaseName('pp_placement')])->free,
+], ['no_viable_allocation_found', 1]);
+
+reset_state(['allowed_eggs' => $usableEggs]);
+config()->set('database.connections.neighbor', config('database.connections.'.config('database.default')));
+$neighbor = DB::connection('neighbor');
+foreach (['pp_placement', 'pp_quota_'.$alice->id] as $name) {
+    $neighbor->selectOne('SELECT GET_LOCK(?, 0) AS held', [$name]);
+}
+check('locks of others on the same database server do not get in the way', outcome(fn () => create_server('pl7', $allowedEgg)), 'allowed');
+DB::purge('neighbor');
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$existing = create_server('pl3', $allowedEgg);
+$steal = true;
+Server::created(function (Server $server) use (&$steal, $existing): void {
+    if ($steal) {
+        $steal = false;
+        Allocation::query()->whereKey($server->allocation_id)->update(['server_id' => $existing->id]);
+    }
+});
+check('a port the admin area takes in between refuses the server', outcome(fn () => create_server('pl4', $allowedEgg)), 'busy');
+check('and leaves only the first server', Server::query()->pluck('name')->all(), ['pl3']);
+
+$duringCreate = null;
+Server::created(function () use (&$duringCreate): void {
+    if ($duringCreate !== null) {
+        [$change, $duringCreate] = [$duringCreate, null];
+        $change();
+    }
+});
+foreach ([
+    'a ban' => [fn () => QuotaBan::query()->insert(['user_id' => $alice->id]), 'forbidden'],
+    'a lowered quota' => [fn () => ResourceQuota::query()->where('user_id', $alice->id)->update(['cpu' => 5]), 'quota_exceeded'],
+] as $name => [$change, $failure]) {
+    reset_state(['allowed_eggs' => $usableEggs]);
+    $duringCreate = $change;
+    check("$name saved during a create refuses the server and removes it", [outcome(fn () => create_server('pl8', $allowedEgg)), Server::query()->count()], [$failure, 0]);
+}
+
+reset_state(['allowed_eggs' => $usableEggs, 'deployment_ports' => '25571']);
+$old = create_server('pl5', $allowedEgg);
+Allocation::query()->where('server_id', $old->id)->update(['server_id' => null]);
+node_answers(500);
+check('a refused create fails', outcome(fn () => create_server('pl6', $allowedEgg)), 'unknown_server_creation_error');
+check('and does not delete an older server that lost the same port', Server::query()->pluck('name')->all(), ['pl5']);
 
 section('Create button');
 
 reset_state(['allowed_eggs' => $usableEggs]);
 check('a quota with an allowed egg can open the form', app(QuotaAccess::class)->canChooseAnEgg($alice->id), true);
+Filament::setCurrentPanel(Filament::getPanel('app'));
+$button = fn (): array => [CreateServerAction::make()->isDisabled(), CreateServerAction::make()->getTooltip()];
+check('and the button works', $button(), [false, null]);
+create_server('full', $allowedEgg, cpu: 200);
+as_user('alice');
+check('but not once the quota is used up', $button(), [true, trans('pelican-provisioner::strings.quota_full')]);
+remove_all_servers();
 ResourceQuota::query()->where('user_id', $alice->id)->update(['egg_mode' => 'overwrite', 'allowed_egg_ids' => json_encode([])]);
 as_user('alice');
 check('a quota that allows no egg is not offered the form', app(QuotaAccess::class)->canChooseAnEgg($alice->id), false);
+check('and its button is off', $button(), [true, $noEggs]);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['allowed_egg_ids' => json_encode([$forbiddenEgg])]);
 as_user('alice');
 check('a quota that adds its own egg is offered the form', app(QuotaAccess::class)->canChooseAnEgg($alice->id), true);
 ResourceQuota::query()->where('user_id', $alice->id)->update(['egg_mode' => null, 'allowed_egg_ids' => null]);
+
+section('Enabling the plugin while the panel has cached its components');
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$componentCache = config('filament.cache_path');
+config()->set('filament.cache_path', '/tmp/provisioner-components');
+$startedWithout = fn (string $id): Panel => tap(Panel::make()->id($id))->cacheComponents();
+$enable = fn (Panel $panel): Panel => $panel->plugin(new PelicanProvisionerPlugin());
+check('the user pages are registered', in_array(CreateServerPage::class, $enable($startedWithout('app'))->getPages(), true), true);
+check('and the server pages', in_array(ServerResourcePage::class, $enable($startedWithout('server'))->getPages(), true), true);
+check('and the admin pages', in_array(ResourceQuotaResource::class, $enable($startedWithout('admin'))->getResources(), true), true);
+check('and the old cache is gone, so the next request finds them too', glob('/tmp/provisioner-components/panels/*.php'), []);
+$complete = $enable(Panel::make()->id('app'));
+$complete->cacheComponents();
+check('a cache that lists the plugin is kept', [$enable($complete)->hasCachedComponents(), is_file($complete->getComponentCachePath())], [true, true]);
+$complete->clearCachedComponents();
+config()->set('filament.cache_path', $componentCache);
+
+$openServerList = function () use ($alice): string {
+    as_user('alice');
+    Filament::setCurrentPanel(Filament::getPanel('app'));
+
+    return outcome(fn () => Livewire::actingAs($alice)->test(ListServers::class));
+};
+$router = app('router');
+$routes = $router->getRoutes();
+$withoutCreatePage = new ($routes::class)();
+foreach ($routes->getRoutes() as $route) {
+    if ($route->getName() !== CreateServerPage::getRouteName(Filament::getPanel('app'))) {
+        $withoutCreatePage->add($route);
+    }
+}
+$router->setRoutes($withoutCreatePage);
+check('the server list opens without the create page', $openServerList(), 'allowed');
+$router->setRoutes($routes);
+
+$menuEntries = [
+    'admin' => [QuotaBanResource::class => '.index', ResourceQuotaResource::class => '.index'],
+    'server' => [ServerResourcePage::class => ''],
+];
+$ownRoutes = [];
+foreach ($menuEntries as $id => $classes) {
+    foreach ($classes as $class => $suffix) {
+        $ownRoutes[] = (is_subclass_of($class, Page::class) ? $class::getRouteName(Filament::getPanel($id)) : $class::getRouteBaseName(Filament::getPanel($id))).$suffix;
+    }
+}
+$withoutPlugin = new ($routes::class)();
+foreach ($routes->getRoutes() as $route) {
+    if (!in_array($route->getName(), $ownRoutes, true)) {
+        $withoutPlugin->add($route);
+    }
+}
+$inMenu = function () use ($menuEntries): array {
+    $shown = [];
+    foreach ($menuEntries as $id => $classes) {
+        Filament::setCurrentPanel(Filament::getPanel($id));
+        foreach (array_keys($classes) as $class) {
+            $shown[] = $class::shouldRegisterNavigation();
+        }
+    }
+
+    return $shown;
+};
+check('the plugin is in the menus of the admin area and the server', $inMenu(), [true, true, true]);
+$router->setRoutes($withoutPlugin);
+check('but not while its routes are missing, which would take those pages down', $inMenu(), [false, false, false]);
+$router->setRoutes($routes);
+Filament::setCurrentPanel(Filament::getPanel('app'));
 
 section('Admin permissions');
 
@@ -337,21 +897,168 @@ check('an editor can lift a normal ban', $qadmin->can('delete', $aliceBan), true
 check('an editor cannot lift a root admin ban', $qadmin->can('delete', $rootBan), false);
 check('a root admin can ban anyone', $admin->can('create', QuotaBan::class), true);
 as_user('qadmin');
-check('an editor cannot pick a root admin to ban', QuotaBanResource::selectableUsers(User::query())->pluck('username')->contains('admin'), false);
-check('an editor can pick another user to ban', QuotaBanResource::selectableUsers(User::query())->pluck('username')->contains('alice'), true);
 $aliceBan->delete();
 $rootBan->delete();
 as_user('qadmin');
-check('an editor cannot pick a root admin', ResourceQuotaResource::selectableUsers(User::query())->pluck('username')->contains('admin'), false);
-check('an editor can pick other users', ResourceQuotaResource::selectableUsers(User::query())->pluck('username')->contains('alice'), true);
-check('an editor who cannot list users sees no emails', ResourceQuotaResource::canSeeEmails(), false);
+check('an editor cannot pick a root admin', [AdminAudience::selectableUsers(User::query())->pluck('username')->contains('admin'), AdminAudience::accepts($admin->id)], [false, false]);
+check('an editor can pick other users', AdminAudience::selectableUsers(User::query())->pluck('username')->contains('alice'), true);
+$helper = Role::query()->create(['name' => 'Helper', 'guard_name' => 'web']);
+$helper->givePermissionTo(Permission::findOrCreate('create provisionerQuota', 'web'));
+$stronger = Role::query()->create(['name' => 'Stronger', 'guard_name' => 'web']);
+$stronger->givePermissionTo(Permission::findOrCreate('delete user', 'web'));
+$bob->syncRoles([$helper]);
+$alice->syncRoles([$helper, $stronger]);
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('qadmin');
+// Panels before 1.0.1 only protect root administrators.
+$protects = method_exists(User::class, 'holdsPermissionsOf');
+$offered = AdminAudience::selectableUsers(User::query())->pluck('username');
+check('an editor is not offered a user with a stronger role', [$offered->contains('alice'), AdminAudience::accepts($alice->id)], [!$protects, !$protects]);
+check('but still one with a weaker role', [$offered->contains('bob'), AdminAudience::accepts($bob->id)], [true, true]);
+$bob->syncRoles([]);
+$alice->syncRoles([]);
+$helper->delete();
+$stronger->delete();
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('qadmin');
+check('an editor who cannot list users sees no emails', AdminAudience::canSeeEmails(), false);
 as_user('admin');
-check('a root admin can pick anyone', ResourceQuotaResource::selectableUsers(User::query())->pluck('username')->contains('admin'), true);
-check('a root admin sees emails', ResourceQuotaResource::canSeeEmails(), true);
+check('a root admin can pick anyone', AdminAudience::selectableUsers(User::query())->pluck('username')->contains('admin'), true);
+check('a root admin sees emails', AdminAudience::canSeeEmails(), true);
 $rootQuota->delete();
+$editor->givePermissionTo(Permission::findOrCreate('viewList provisionerQuota', 'web'), Permission::findOrCreate('viewList provisionerQuotaBan', 'web'));
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+$offeredOnUserPage = function (User $owner): array {
+    $actor = as_user('qadmin');
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $opens = fn (string $action): bool => (array) Livewire::actingAs($actor)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $owner, 'pageClass' => EditUser::class])
+        ->call('mountAction', $action, [], ['table' => true])
+        ->get('mountedActions') !== [];
+
+    return [$opens('create'), $opens('ban')];
+};
+check('an editor can add a quota or a ban on the page of a normal user', $offeredOnUserPage($bob), [true, true]);
+check('but not on the page of a root admin', $offeredOnUserPage($admin), [false, false]);
+$lastEntry = (int) ActivityLog::query()->max('id');
+/** Whether the page offers to lift the ban, and whether the user is still banned after trying. */
+$liftOnUserPage = function (User $owner, string $pageClass): array {
+    QuotaBan::query()->firstOrCreate(['user_id' => $owner->id]);
+    $page = Livewire::actingAs(as_user('qadmin'))->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $owner, 'pageClass' => $pageClass])
+        ->call('mountAction', 'lift', [], ['table' => true]);
+    $offered = (array) $page->get('mountedActions') !== [];
+    $page->call('callMountedAction');
+    $banned = QuotaBan::query()->where('user_id', $owner->id)->exists();
+    QuotaBan::query()->where('user_id', $owner->id)->delete();
+
+    return [$offered, $banned];
+};
+check('an editor can lift the ban of a normal user there', [$liftOnUserPage($bob, EditUser::class), $liftOnUserPage($bob, ViewUser::class)], [[true, false], [true, false]]);
+check('but not the ban of a root admin', [$liftOnUserPage($admin, EditUser::class), $liftOnUserPage($admin, ViewUser::class)], [[false, true], [false, true]]);
+ActivityLog::query()->where('id', '>', $lastEntry)->delete();
+/** What the user field of the create form finds for a name and for an email address. */
+$usersFound = function (string $username, string $list): array {
+    $actor = as_user($username);
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $field = Livewire::actingAs($actor)->test($list)
+        ->call('mountAction', 'create', [], ['table' => true])
+        ->instance()->getSchema('mountedActionSchema0')->getComponentByStatePath('user_id');
+
+    return [array_values($field->getSearchResults('bob')), array_values($field->getSearchResults('bob@integration'))];
+};
+foreach (['quota' => ManageResourceQuotas::class, 'ban' => ManageQuotaBans::class] as $form => $list) {
+    check("the $form form shows no emails to an editor who cannot list users and does not search them", $usersFound('qadmin', $list), [['bob'], []]);
+    check("but the $form form does for a root admin", $usersFound('admin', $list), array_fill(0, 2, ['bob (bob@integration.test)']));
+}
 $qadmin->syncRoles([Role::query()->where('name', 'QuotaViewer')->firstOrFail()]);
 $editor->delete();
 app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('qadmin');
+check('a view-only role sees the quota there and can add nothing', [ResourceQuotaRelationManager::canViewForRecord($bob, EditUser::class), $offeredOnUserPage($bob)], [true, [false, false]]);
+as_user('bob');
+check('and without a role the quota is not shown', ResourceQuotaRelationManager::canViewForRecord($bob, EditUser::class), false);
+Filament::setCurrentPanel(Filament::getPanel('app'));
+
+section('Administrators limited to some nodes');
+
+reset_state();
+$lastEntry = (int) ActivityLog::query()->max('id');
+$limited = Role::query()->create(['name' => 'LimitedEditor', 'guard_name' => 'web']);
+foreach (['viewList', 'view', 'create', 'update', 'delete'] as $ability) {
+    $limited->givePermissionTo(Permission::findOrCreate("$ability provisionerQuota", 'web'));
+}
+NodeRole::query()->insert(['role_id' => $limited->id, 'node_id' => $publicNode]);
+User::query()->where('username', 'qadmin')->firstOrFail()->syncRoles([$limited]);
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+$submit = function (string $username, string $action, array $values, ?ResourceQuota $record = null, string $list = ManageResourceQuotas::class): array {
+    $actor = as_user($username);
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $page = Livewire::actingAs($actor)->test($list)
+        ->call('mountAction', $action, [], ['table' => true, ...($record === null ? [] : ['recordKey' => (string) $record->id])]);
+
+    foreach ($values as $field => $value) {
+        $page->set('mountedActions.0.data.'.$field, $value);
+    }
+
+    $page->call('callMountedAction');
+
+    return $page->errors()->all();
+};
+$nodesOf = fn (User $user): array => ResourceQuota::query()->where('user_id', $user->id)->get(['node_mode', 'allowed_node_ids', 'cpu'])
+    ->map(fn (ResourceQuota $quota): array => [$quota->node_mode, $quota->allowed_node_ids, $quota->cpu])->all();
+$limits = ['user_id' => $bob->id, 'cpu' => 10, 'memory' => 64, 'disk' => 64, 'server_limit' => 1, 'node_mode' => 'overwrite'];
+
+$refused = $submit('qadmin', 'create', [...$limits, 'allowed_node_ids' => [$untaggedNode]]);
+check('a node outside the role is refused', [$refused !== [], $nodesOf($bob)], [true, []]);
+$submit('qadmin', 'create', [...$limits, 'allowed_node_ids' => [$publicNode]]);
+check('a node inside the role is saved', $nodesOf($bob), [['overwrite', [$publicNode], 10]]);
+$quota = ResourceQuota::query()->where('user_id', $bob->id)->firstOrFail();
+$submit('qadmin', 'edit', ['allowed_node_ids' => [$publicNode, $untaggedNode]], $quota);
+check('and an edit cannot add one outside it', $nodesOf($bob), [['overwrite', [$publicNode], 10]]);
+
+$submit('admin', 'edit', ['node_mode' => 'negative', 'allowed_node_ids' => [$publicNode, $untaggedNode]], $quota->refresh());
+check('a root admin can name every node', $nodesOf($bob), [['negative', [$publicNode, $untaggedNode], 10]]);
+$submit('qadmin', 'edit', ['node_mode' => 'additive', 'allowed_node_ids' => [$publicNode], 'cpu' => 20], $quota->refresh());
+check('a limited editor can change its limits but not its nodes', $nodesOf($bob), [['negative', [$publicNode, $untaggedNode], 20]]);
+$submit('qadmin', 'edit', ['cpu' => 30], $quota->refresh());
+check('also when they do not touch the node list', $nodesOf($bob), [['negative', [$publicNode, $untaggedNode], 30]]);
+$submit('admin', 'edit', ['node_mode' => 'additive', 'allowed_node_ids' => [$untaggedNode]], $quota->refresh());
+check('a root admin can still change them', $nodesOf($bob), [['additive', [$untaggedNode], 30]]);
+
+$mayDelete = fn (string $username): bool => as_user($username)->can('delete', ResourceQuota::query()->where('user_id', $bob->id)->firstOrFail());
+check('only a root admin can delete an override that names a hidden node', [$mayDelete('qadmin'), $mayDelete('admin')], [false, true]);
+$submit('admin', 'edit', ['node_mode' => null], $quota->refresh());
+check('removing the node mode also removes its nodes', $nodesOf($bob), [[null, null, 30]]);
+check('and then the limited editor can delete it', $mayDelete('qadmin'), true);
+// Rows from older versions can still carry such a list.
+ResourceQuota::query()->whereKey($quota->id)->update(['allowed_node_ids' => json_encode([$untaggedNode])]);
+$submit('qadmin', 'edit', ['node_mode' => 'overwrite', 'allowed_node_ids' => [$publicNode]], $quota->refresh());
+check('or choose their own nodes, even over an old list without a mode', $nodesOf($bob), [['overwrite', [$publicNode], 30]]);
+
+$quota->delete();
+$limited->givePermissionTo(Permission::findOrCreate('viewList provisionerQuotaBan', 'web'), Permission::findOrCreate('create provisionerQuotaBan', 'web'));
+$elsewhere = Role::query()->create(['name' => 'Elsewhere', 'guard_name' => 'web']);
+$elsewhere->givePermissionTo(Permission::findOrCreate('viewList provisionerQuota', 'web'));
+NodeRole::query()->insert(['role_id' => $elsewhere->id, 'node_id' => $untaggedNode]);
+$bob->syncRoles([$elsewhere]);
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+// The user list still offers this user, so only the rule of the form refuses. Panels before 1.0.1 do not protect them.
+$cannotTarget = [trans('pelican-provisioner::strings.admin.cannot_target')];
+check('a limited editor cannot give a quota or a ban to a user whose role covers another node', [
+    $submit('qadmin', 'create', Arr::except($limits, 'node_mode')),
+    $submit('qadmin', 'create', ['user_id' => $bob->id], list: ManageQuotaBans::class),
+    ResourceQuota::query()->where('user_id', $bob->id)->count(),
+    QuotaBan::query()->where('user_id', $bob->id)->count(),
+], $protects ? [$cannotTarget, $cannotTarget, 0, 0] : [[], [], 1, 1]);
+ResourceQuota::query()->where('user_id', $bob->id)->delete();
+QuotaBan::query()->where('user_id', $bob->id)->delete();
+$bob->syncRoles([]);
+$elsewhere->delete();
+User::query()->where('username', 'qadmin')->firstOrFail()->syncRoles([Role::query()->where('name', 'QuotaViewer')->firstOrFail()]);
+$limited->delete();
+ActivityLog::query()->where('id', '>', $lastEntry)->delete();
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+Filament::setCurrentPanel(Filament::getPanel('app'));
 
 section('Saving settings');
 
@@ -375,10 +1082,212 @@ check('and writes nothing', file_get_contents($environmentFile), $before);
 check('valid settings save', outcome(fn () => $plugin->saveSettings($form)), 'allowed');
 $written = Dotenv::parse((string) file_get_contents($environmentFile));
 check('and reach the environment file', [$written['PROVISIONER_ALLOWED_EGGS'] ?? null, $written['PROVISIONER_ALLOW_ALL_EGGS'] ?? null], [(string) $allowedEgg, 'false']);
+
+// Every process saves and prints the title and text of each notification. The variables of this process are left out, because it has loaded the environment file.
+$saveInProcess = function (array $values, array $environment = []) use ($form): array {
+    $code = 'require $argv[1]; $plugin = new PelicanProvisioner\PelicanProvisionerPlugin();'
+        .'foreach (json_decode($argv[2], true) as $form) { $plugin->saveSettings($form); }'
+        .'$mailbox = app(Filament\Notifications\NotificationMailbox::class); $mailbox->flush();'
+        .'echo json_encode(array_map(fn (array $shown): array => [$shown["title"], $shown["body"]], array_values($mailbox->pull())));';
+    $process = new Process(
+        [PHP_BINARY, '-r', $code, '--', __DIR__.'/bootstrap.php', json_encode(array_map(fn (array $change): array => $change + $form, $values))],
+        env: $environment + array_fill_keys(array_filter(array_keys(getenv()), fn (string $name): bool => str_starts_with($name, 'PROVISIONER_')), false),
+    );
+
+    return (array) json_decode($process->mustRun()->getOutput(), true);
+};
+$saved = [trans('pelican-provisioner::strings.notifications.settings_saved'), null];
+$overridden = fn (string $variables): array => [
+    trans('pelican-provisioner::strings.notifications.settings_overridden'),
+    trans('pelican-provisioner::strings.notifications.settings_overridden_help', ['variables' => $variables]),
+];
+check('a changed value from the environment file saves without a warning', $saveInProcess([['database_limit' => '4']]), [$saved]);
+check('and again in another process, twice', $saveInProcess([['database_limit' => '5'], ['database_limit' => '6']]), [$saved, $saved]);
+check('a variable of the server environment is named', $saveInProcess([['database_limit' => '7']], ['PROVISIONER_CAN_USERS_DELETE_SERVERS' => 'true', 'PROVISIONER_BACKUP_LIMIT' => '2']), [$overridden('PROVISIONER_BACKUP_LIMIT, PROVISIONER_CAN_USERS_DELETE_SERVERS')]);
+check('and does not matter while it equals the saved value', $saveInProcess([['database_limit' => '7']], ['PROVISIONER_CAN_USERS_DELETE_SERVERS' => 'false']), [$saved]);
+
+$before = file_get_contents($environmentFile);
+$submitSettings = function (array $values, array $stored = []) use ($admin, $environmentFile, $before): array {
+    reset_state($stored);
+    as_user('admin');
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $page = Livewire::actingAs($admin)->test(ListPlugins::class);
+    // rc.2 calls the action exclude_settings.
+    $page->call('mountAction', $page->instance()->getTable()->getAction('settings') === null ? 'exclude_settings' : 'settings', [], ['table' => true, 'recordKey' => 'pelican-provisioner']);
+
+    foreach ($values as $field => $value) {
+        $page->set('mountedActions.0.data.'.$field, $value);
+    }
+
+    $page->call('callMountedAction');
+    $errors = $page->errors()->toArray();
+
+    return [
+        Str::afterLast((string) array_key_first($errors), '.'),
+        array_values($errors)[0][0] ?? '',
+        count((array) $page->get('mountedActions')) === 1 && $page->get('mountedActions.0.data.database_limit') === 7,
+        file_get_contents($environmentFile) === $before,
+    ];
+};
+$refusal = fn (string $field, string $message): array => [$field, trans("pelican-provisioner::strings.settings.$message"), true, true];
+check('an invalid port marks its field and keeps the form open', $submitSettings(['database_limit' => 7, 'deployment_ports' => ['80-90']]), $refusal('deployment_ports', 'deployment_ports_invalid'));
+check('and so does an invalid tag', $submitSettings(['database_limit' => 7, 'deployment_tags' => ['a$b']]), $refusal('deployment_tags', 'deployment_tags_invalid'));
+check('and a tag the environment would read as no tag', $submitSettings(['database_limit' => 7, 'deployment_tags' => ['empty']]), $refusal('deployment_tags', 'deployment_tags_invalid'));
+check('and emptying a list that cannot be read', $submitSettings(['database_limit' => 7], ['deployment_tags' => null]), $refusal('deployment_tags', 'list_unreadable'));
+check('valid tags and ports still save from the form', $submitSettings(['database_limit' => 7, 'deployment_tags' => ['empty', 'eu'], 'deployment_ports' => ['25565', '25570-25575']]), ['', '', false, false]);
+$written = Dotenv::parse((string) file_get_contents($environmentFile));
+check('and reach the environment file as entered', [$written['PROVISIONER_DEPLOYMENT_TAGS'] ?? null, $written['PROVISIONER_DEPLOYMENT_PORTS'] ?? null], ['empty,eu', '25565,25570-25575']);
+file_put_contents($environmentFile, $before);
+$quotaErrors = function (array $values) use ($admin): array {
+    reset_state();
+    as_user('admin');
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $page = Livewire::actingAs($admin)->test(ListPlugins::class);
+    $page->call('mountAction', $page->instance()->getTable()->getAction('settings') === null ? 'exclude_settings' : 'settings', [], ['table' => true, 'recordKey' => 'pelican-provisioner']);
+
+    foreach (['default_cpu', 'default_memory', 'default_disk', 'default_server_limit'] as $index => $field) {
+        $page->set('mountedActions.0.data.'.$field, $values[$index]);
+    }
+
+    return collect($page->call('callMountedAction')->errors()->toArray())
+        ->mapWithKeys(fn (array $messages, string $key): array => [Str::afterLast($key, '.') => $messages])->all();
+};
+$incomplete = [trans('pelican-provisioner::strings.settings.default_quota_incomplete')];
+$amount = fn (int $min): array => [trans('pelican-provisioner::strings.settings.default_quota_amount', ['min' => $min, 'max' => ResourceAmounts::ABSOLUTE_MAX])];
+$tooMuch = (string) (ResourceAmounts::ABSOLUTE_MAX + 1);
+check('an empty default limit marks only itself', $quotaErrors(['', '1024', '4096', '2']), ['default_cpu' => $incomplete]);
+check('a fraction marks only its own field', $quotaErrors(['100', '1.5', '4096', '2']), ['default_memory' => $amount(1)]);
+check('zero is refused for a resource and allowed for servers', $quotaErrors(['100', '1024', '0', '0']), ['default_disk' => $amount(1)]);
+check('an amount above the maximum marks its field', $quotaErrors(['100', $tooMuch, '4096', $tooMuch]), ['default_memory' => $amount(1), 'default_server_limit' => $amount(0)]);
+check('four empty limits still save', $quotaErrors(['', '', '', '']), []);
+check('and so do four valid ones', $quotaErrors(['100', '1024', (string) ResourceAmounts::ABSOLUTE_MAX, '0']), []);
+file_put_contents($environmentFile, $before);
+$manyEggs = [];
+foreach (range(1, 150) as $number) {
+    $egg = Egg::query()->findOrFail($allowedEgg)->replicate()->forceFill(['uuid' => (string) Str::uuid(), 'name' => "Many $number"]);
+    $egg->save();
+    $manyEggs[] = (int) $egg->id;
+}
+check('more than 100 eggs save from the form', $submitSettings(['database_limit' => 7, 'allowed_eggs' => $manyEggs]), ['', '', false, false]);
+$written = Dotenv::parse((string) file_get_contents($environmentFile));
+check('and read back complete', (new SettingsSanitizer())->eggs($written['PROVISIONER_ALLOWED_EGGS'] ?? null), $manyEggs);
+file_put_contents($environmentFile, $before);
+[$field, , $open, $unchanged] = $submitSettings(['database_limit' => 7, 'allowed_eggs' => array_fill(0, SettingsSanitizer::EGG_LIMIT + 1, $allowedEgg)]);
+check('too many eggs mark the field and keep the form open', [$field, $open, $unchanged], ['allowed_eggs', true, true]);
+Egg::query()->whereKey($manyEggs)->delete();
+$longest = range(2_147_483_647 - SettingsSanitizer::EGG_LIMIT + 1, 2_147_483_647);
+$plugin->saveSettings(['allowed_eggs' => $longest] + $form);
+$written = Dotenv::parse((string) file_get_contents($environmentFile));
+check('the longest possible egg list reads back complete', (new SettingsSanitizer())->eggs($written['PROVISIONER_ALLOWED_EGGS'] ?? null) === $longest, true);
+file_put_contents($environmentFile, $before);
+reset_state();
+Filament::setCurrentPanel(Filament::getPanel('app'));
+
 $original = app()->environmentFile();
 app()->loadEnvironmentFrom('.env.does-not-exist');
 check('a failed write is reported instead of thrown', outcome(fn () => $plugin->saveSettings($form)), 'allowed');
 app()->loadEnvironmentFrom($original);
+
+section('Forms that name a deleted egg or node');
+
+$lastEntry = (int) ActivityLog::query()->max('id');
+$deletedEgg = Egg::query()->findOrFail($optionalEgg)->replicate()->forceFill(['uuid' => (string) Str::uuid(), 'name' => 'Deleted egg']);
+$deletedEgg->save();
+$deletedNode = Node::query()->findOrFail($publicNode)->replicate(['uuid', 'daemon_token_id', 'daemon_token'])->forceFill(['name' => 'Deleted node']);
+$deletedNode->save();
+[$deletedEgg, $deletedNode] = [(int) $deletedEgg->id, (int) $deletedNode->id];
+Egg::query()->whereKey($deletedEgg)->delete();
+Node::query()->whereKey($deletedNode)->delete();
+
+$storedSettings = [
+    'allowed_eggs' => "$allowedEgg,$deletedEgg", 'allow_all_eggs' => 'true', 'database_limit' => '6', 'allocation_limit' => '4', 'backup_limit' => '3', 'subdomain_limit' => '5',
+    'can_users_update_servers' => 'false', 'can_users_delete_servers' => 'true', 'deployment_tags' => 'eu', 'deployment_ports' => '25565,25570-25575',
+    'default_cpu' => '150', 'default_memory' => '1024', 'default_disk' => '4096', 'default_server_limit' => '2',
+];
+$saveSettings = function (array $stored, string $edited) use ($admin, $environmentFile): array {
+    $environment = (string) file_get_contents($environmentFile);
+    reset_state($stored);
+    as_user('admin');
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $page = Livewire::actingAs($admin)->test(ListPlugins::class);
+    // rc.2 calls the action exclude_settings.
+    $page->call('mountAction', $page->instance()->getTable()->getAction('settings') === null ? 'exclude_settings' : 'settings', [], ['table' => true, 'recordKey' => 'pelican-provisioner'])
+        ->set("mountedActions.0.data.$edited", 7)
+        ->call('callMountedAction');
+    $written = Dotenv::parse((string) file_get_contents($environmentFile));
+    file_put_contents($environmentFile, $environment);
+    unset($stored['allowed_eggs'], $stored[$edited]);
+    $lost = array_filter($stored, fn (string $value, string $name): bool => ($written['PROVISIONER_'.strtoupper(str_replace('default_', 'grant_', $name))] ?? null) !== $value, ARRAY_FILTER_USE_BOTH);
+
+    return [[$page->errors()->keys(), $written['PROVISIONER_'.strtoupper($edited)] ?? null, $written['PROVISIONER_ALLOWED_EGGS'] ?? null], $lost];
+};
+[$saved, $lost] = $saveSettings($storedSettings, 'database_limit');
+// A switch that the form does not get is saved as off, so each one is also saved the other way round. The subdomain limit has a field only next to its plugin.
+Plugin::query()->insert(['id' => 'subdomains', 'name' => 'Subdomains', 'category' => 'plugin', 'status' => 'enabled']);
+[$savedAgain, $lostAgain] = $saveSettings(['allow_all_eggs' => 'false', 'can_users_update_servers' => 'true', 'can_users_delete_servers' => 'false'] + $storedSettings, 'backup_limit');
+Plugin::query()->whereKey('subdomains')->delete();
+check('the settings still save, without the deleted egg', [$saved, $savedAgain], [[[], '7', (string) $allowedEgg], [[], '7', (string) $allowedEgg]]);
+check('and keep every value that was not touched', [$lost, $lostAgain], [[], []]);
+
+$saveOverride = function (array $columns, string $page, array $parameters = []) use ($admin, $alice): array {
+    reset_state();
+    $quota = ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail();
+    ResourceQuota::query()->whereKey($quota->id)->update($columns);
+    as_user('admin');
+    Filament::setCurrentPanel(Filament::getPanel('admin'));
+    $form = Livewire::actingAs($admin)->test($page, $parameters)
+        ->call('mountAction', 'edit', [], ['table' => true, 'recordKey' => (string) $quota->id])
+        ->set('mountedActions.0.data.cpu', 150)
+        ->call('callMountedAction');
+    $quota->refresh();
+
+    return [$form->errors()->keys(), $quota->cpu, $quota->egg_mode, $quota->allowed_egg_ids, $quota->node_mode, $quota->allowed_node_ids];
+};
+$stale = [
+    'egg_mode' => 'negative', 'allowed_egg_ids' => json_encode([$forbiddenEgg, $deletedEgg, $allowedEgg]),
+    'node_mode' => 'additive', 'allowed_node_ids' => json_encode([$privateNode, $deletedNode]),
+];
+$cleaned = [[], 150, 'negative', [$forbiddenEgg, $allowedEgg], 'additive', [$privateNode]];
+check('an override still saves, without the deleted egg and node', $saveOverride($stale, ManageResourceQuotas::class), $cleaned);
+check('and so does the one on the user page', $saveOverride($stale, ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class]), $cleaned);
+$listed = $saveOverride(['server_limit' => null], ManageResourceQuotas::class);
+$limitListed = ResourceQuota::query()->where('user_id', $alice->id)->value('server_limit');
+$onUserPage = $saveOverride(['server_limit' => null], ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class]);
+$limitOnUserPage = ResourceQuota::query()->where('user_id', $alice->id)->value('server_limit');
+check('an override without a server limit can be edited and stays unlimited', [array_slice($listed, 0, 2), $limitListed, array_slice($onUserPage, 0, 2), $limitOnUserPage], [[[], 150], 0, [[], 150], 0]);
+$createOverride = fn (string $page, array $parameters = []): array => Livewire::actingAs(as_user('admin'))->test($page, $parameters)
+    ->call('mountAction', 'create', [], ['table' => true])
+    ->call('callMountedAction')
+    ->errors()->keys();
+check('a new override still needs a server limit', [
+    in_array('mountedActions.0.data.server_limit', $createOverride(ManageResourceQuotas::class), true),
+    in_array('mountedActions.0.data.server_limit', $createOverride(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]), true),
+], [true, true]);
+check('a replace list that named only deleted entries is saved empty', $saveOverride([
+    'egg_mode' => 'overwrite', 'allowed_egg_ids' => json_encode([$deletedEgg]),
+    'node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$deletedNode]),
+], ManageResourceQuotas::class), [[], 150, 'overwrite', [], 'overwrite', []]);
+config()->set('pelican-provisioner.allow_all_eggs', 'true');
+as_user('alice');
+check('and still allows no egg', $createOn('de1', $allowedEgg, $publicNode), 'egg_not_allowed');
+ResourceQuota::query()->where('user_id', $alice->id)->update(['egg_mode' => null, 'allowed_egg_ids' => null]);
+as_user('alice');
+check('and no node', $createOn('de2', $allowedEgg, $publicNode), 'node_not_allowed');
+$raced = false;
+QuotaBan::creating(function (QuotaBan $ban) use (&$raced, $bob): void {
+    if (!$raced && $ban->user_id === $bob->id) {
+        $raced = true;
+        DB::table('provisioner_quota_bans')->insert(['user_id' => $bob->id, 'created_at' => now(), 'updated_at' => now()]);
+    }
+});
+check('two administrators can ban the same user at the same moment', [
+    outcome(fn () => Livewire::actingAs(as_user('admin'))->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class])->call('mountAction', 'ban', [], ['table' => true])->call('callMountedAction')),
+    $raced,
+    QuotaBan::query()->where('user_id', $bob->id)->count(),
+], ['allowed', true, 1]);
+ActivityLog::query()->where('id', '>', $lastEntry)->delete();
+reset_state();
+Filament::setCurrentPanel(Filament::getPanel('app'));
 
 section('Default quota');
 
@@ -423,6 +1332,67 @@ foreach (['newcomer', 'cliuser', 'plainuser'] as $username) {
     User::query()->where('username', $username)->first()?->delete();
 }
 
+section('Largest limits an admin can enter');
+
+reset_state();
+as_user('admin');
+Filament::setCurrentPanel(Filament::getPanel('admin'));
+$enterQuota = fn (int $amount) => Livewire::actingAs($admin)->test(ManageResourceQuotas::class)
+    ->call('loadTable')
+    ->mountAction(TestAction::make('create')->table())
+    ->set('mountedActions.0.data.user_id', $qadmin->id)
+    ->set('mountedActions.0.data.cpu', $amount)
+    ->set('mountedActions.0.data.memory', $amount)
+    ->set('mountedActions.0.data.disk', $amount)
+    ->set('mountedActions.0.data.server_limit', $amount)
+    ->call('callMountedAction');
+$refused = [];
+check('a limit PostgreSQL cannot store does not throw', outcome(function () use ($enterQuota, &$refused): void {
+    $refused = array_keys($enterQuota(2_147_483_648)->errors()->toArray());
+}), 'allowed');
+check('and is refused on every field', array_map(fn (string $field): string => Str::afterLast($field, '.'), $refused), ['cpu', 'memory', 'disk', 'server_limit']);
+check('and the text names the largest limit', in_array('Enter a whole number from 0 to 2147483647.', Arr::flatten($enterQuota(4_294_967_296)->errors()->toArray()), true), true);
+check('and stores nothing', ResourceQuota::query()->where('user_id', $qadmin->id)->exists(), false);
+check('the largest limit is stored', [outcome(fn () => $enterQuota(2_147_483_647)), ResourceQuota::query()->where('user_id', $qadmin->id)->value('memory')], ['allowed', 2_147_483_647]);
+ResourceQuota::query()->where('user_id', $qadmin->id)->delete();
+
+$amounts = ['cpu', 'memory', 'disk', 'server_limit'];
+$oldQuota = ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail();
+$editOldQuota = function (array $page, array $changes) use ($admin, $amounts, $oldQuota): array {
+    $oldQuota->update(array_fill_keys($amounts, 4_294_967_295) + ['allow_all_eggs' => false]);
+    $form = Livewire::actingAs($admin)->test(...$page)
+        ->call('loadTable')
+        ->mountAction(TestAction::make('edit')->table($oldQuota));
+
+    foreach ($changes as $field => $value) {
+        $form->set("mountedActions.0.data.$field", $value);
+    }
+
+    $form->call('callMountedAction');
+
+    return [
+        array_map(fn (string $field): string => Str::afterLast($field, '.'), array_keys($form->errors()->toArray())),
+        array_values($oldQuota->refresh()->only($amounts)),
+    ];
+};
+foreach ([
+    'quota list' => [ManageResourceQuotas::class],
+    'user page' => [ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class]],
+] as $place => $page) {
+    check("amounts from an older version may stay when edited on the $place", $editOldQuota($page, ['cpu' => 100]), [[], [100, 4_294_967_295, 4_294_967_295, 4_294_967_295]]);
+    check("but cannot be raised on the $place", $editOldQuota($page, array_fill_keys($amounts, 4_294_967_296)), [$amounts, array_fill(0, 4, 4_294_967_295)]);
+}
+$oldQuota->update(['memory' => 100]);
+check('a smaller amount cannot be raised above the maximum', (function () use ($admin, $oldQuota): array {
+    $form = Livewire::actingAs($admin)->test(ManageResourceQuotas::class)
+        ->call('loadTable')
+        ->mountAction(TestAction::make('edit')->table($oldQuota))
+        ->set('mountedActions.0.data.memory', 2_147_483_648)
+        ->call('callMountedAction');
+
+    return [count($form->errors()), $oldQuota->refresh()->memory];
+})(), [1, 100]);
+
 section('Create form, used normally');
 
 $openCreateForm = function (int $eggId, string $name) use ($alice) {
@@ -465,6 +1435,24 @@ $key = $rowKey($page, 'BUILD_NUM');
 $page->set("data.variables.$key.variable_value", 'abc')->call('save');
 check('the rules from the database refuse a bad value', array_key_exists("data.variables.$key.variable_value", $page->errors()->toArray()), true);
 check('and nothing is created', Server::query()->where('name', 'form-invalid')->exists(), false);
+$page = $openCreateForm($allowedEgg, 'form-required');
+$key = $rowKey($page, 'SERVER_JAR');
+$page->set("data.variables.$key.variable_value", '')->call('save');
+check('a blank required field is refused in the form', array_keys($page->errors()->toArray()), ["data.variables.$key.variable_value"]);
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$locked = EggVariable::query()->where('egg_id', $allowedEgg)->where('env_variable', 'LOCKED_PATH');
+$locked->clone()->update(['default_value' => '']);
+$page = $openCreateForm($allowedEgg, 'form-locked');
+check('a locked required field without a default is not blamed on the user', [notified(fn () => $page->call('save')), $page->errors()->toArray()], [['This egg needs a startup value that you cannot set. Ask an administrator.'], []]);
+check('and the panel log names it', substr_count($panelLog(), 'variables the user cannot change: LOCKED_PATH.'), 1);
+$locked->clone()->update(['default_value' => '/defaults']);
+$page->call('save');
+check('and the open form works once the egg has a default', Server::query()->where('name', 'form-locked')->exists(), true);
+$page = $openCreateForm($allowedEgg, 'form-new-field');
+$hidden->clone()->update(['user_viewable' => true, 'user_editable' => true, 'default_value' => '']);
+check('a field the egg got while the form was open is named when it is refused', notified(fn () => $page->call('save')), ['One or more startup variables are invalid. The HIDDEN_TOKEN variable field is required.']);
+$hidden->clone()->update(['user_viewable' => false, 'user_editable' => false, 'default_value' => 'hidden-default-secret']);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($optionalEgg, 'form-blank');
@@ -483,11 +1471,35 @@ reset_state(['allowed_eggs' => $usableEggs]);
 $page = $openCreateForm($forbiddenEgg, 'form-forbidden');
 check('an egg outside the list shows no variables', array_values((array) $page->get('data.variables')), []);
 
+reset_state(['allowed_eggs' => (string) $toggleEgg]);
+$page = $openCreateForm($toggleEgg, 'form-toggles');
+check('a toggle starts as its default, and a blank default or a select stays as it is', array_column((array) $page->get('data.variables'), 'variable_value', 'env_variable'), [
+    'TOGGLE_OFF' => 0, 'TOGGLE_ON' => 1, 'TOGGLE_WORD' => 0, 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => 0, 'CHOICE' => '0',
+]);
+$page->call('save');
+$server = Server::query()->where('name', 'form-toggles')->first();
+check('and what it shows is stored', $server ? stored_environment($server) : $page->errors()->toArray(), [
+    'CHOICE' => '0', 'TOGGLE_BLANK' => '', 'TOGGLE_LOCKED' => '0', 'TOGGLE_OFF' => '0', 'TOGGLE_ON' => '1', 'TOGGLE_WORD' => '0',
+]);
+reset_state(['allowed_eggs' => (string) $toggleEgg]);
+$page = $openCreateForm($toggleEgg, 'form-toggled');
+$page->set('data.variables.'.$rowKey($page, 'TOGGLE_OFF').'.variable_value', true)->call('save');
+$server = Server::query()->where('name', 'form-toggled')->first();
+check('a toggle switched on is stored as 1', $server ? stored_environment($server)['TOGGLE_OFF'] : null, '1');
+
+reset_state(['allowed_eggs' => $usableEggs]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['cpu' => 0]);
+$page = $openCreateForm($allowedEgg, 'form-unlimited')->set('data.cpu', 0);
+$unlimitedHelp = 'Your quota sets no limit here. 0 means unlimited.';
+check('only a field without a limit says that 0 means unlimited', [substr_count($page->html(), $unlimitedHelp), substr_count($page->html(), 'You can use at most what you have left.')], [1, 2]);
+$page->call('save');
+check('and 0 is accepted there', [$page->errors()->toArray(), Server::query()->where('name', 'form-unlimited')->first()?->cpu], [[], 0]);
+
 section('Resize form, used normally');
 
 reset_state(['allowed_eggs' => $usableEggs]);
 $server = mark_installed(create_server('rz', $allowedEgg));
-$openResizeForm = function () use ($server, $alice) {
+$openResizeForm = function () use (&$server, $alice) {
     as_user('alice');
     Filament::setCurrentPanel(Filament::getPanel('server'));
     Filament::setTenant(Server::query()->findOrFail($server->id));
@@ -500,11 +1512,69 @@ sort($fields);
 check('the browser receives only the three fields', $fields, ['cpu', 'disk', 'memory']);
 $page->set('data.memory', 128)->call('save');
 check('a size inside the quota saves', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 128]);
+$html = $openResizeForm()->set('data.cpu', 50)->set('data.memory', 48)->html();
+check('the hint has a space before the unit but not before the percent sign', [preg_match('/\b2000 Mi?B left/', $html), preg_match('/\b150% left/', $html)], [1, 1]);
+node_answers(500);
+check('a size the node refuses is not blamed on a silent node', notified(fn () => $openResizeForm()->set('data.memory', 130)->call('save')), ['The panel saved the new limits, but the node did not accept the change. Restart the server later to apply them. If that does not help, ask an administrator.']);
+node_answers(204);
+config()->set('pelican-provisioner.can_users_delete_servers', 'true');
+$deleteThroughPage = fn (string $field = 'body'): array => notified(fn () => $openResizeForm()->call('mountAction', 'delete_server')->call('callMountedAction'), $field);
+node_answers(500);
+check('a delete the node refuses warns that data may be gone and says what to do', $deleteThroughPage(), ['The server could not be deleted. Some or all of its data may already be gone. Try again. If it still fails, ask an administrator to check the panel log.']);
+check('and stays until it is closed', $deleteThroughPage('duration'), ['persistent']);
+node_answers(204);
+config()->set('database.connections.second', config('database.connections.'.config('database.default')));
+// The name comes from the query the plugin sends, so this check does not have to know how it is built.
+DB::enableQueryLog();
+app(UserLock::class)->run($alice->id, fn () => null);
+$lockName = collect(DB::getQueryLog())->first(fn (array $query): bool => str_contains($query['query'], 'GET_LOCK'))['bindings'][0];
+DB::disableQueryLog();
+DB::flushQueryLog();
+DB::connection('second')->select('SELECT GET_LOCK(?, 0)', [$lockName]);
+check('a delete during another change asks to wait a moment', $deleteThroughPage(), ['Another change is already running. Wait a moment and try again.']);
+DB::purge('second');
+use_up_changes($alice);
+check('a delete over the rate limit asks to wait a few minutes', $deleteThroughPage(), ['Too many changes in a short time. Wait a few minutes and try again.']);
+check('and none of them removed the server', Server::query()->whereKey($server->id)->exists(), true);
+clear_rate_limits();
 $page = $openResizeForm()->set('data.memory', 999999)->call('save');
 check('a size over the quota is refused with the right limit', $page->errors()->toArray()['data.memory'][0] ?? null, 'The memory may not be greater than 2048.');
 ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 64]);
+$hasHint = fn (int $typed, string $amount): bool => preg_match('/(?<!\d)'.preg_quote($amount, '/').'\s*Mi?B left/', $openResizeForm()->set('data.memory', $typed)->html()) === 1;
+check('the hint for an owner over quota counts from the quota', $hasHint(40, '24'), true);
+check('and does not go below zero', $hasHint(100, '0'), true);
 $page = $openResizeForm()->set('data.memory', 100)->call('save');
 check('an owner over quota can shrink through the form', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->memory], [[], 100]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['memory' => 0, 'disk' => 0]);
+Server::query()->whereKey($server->id)->update(['memory' => 3_000_000_000]);
+$page = $openResizeForm();
+check('an old size above the maximum still shows as unlimited', str_contains($page->html(), trans('pelican-provisioner::strings.unlimited')) && !str_contains($page->html(), 'B left'), true);
+$page->set('data.cpu', 5)->call('save');
+check('and may stay when something else is resized', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->only(['cpu', 'memory'])], [[], ['cpu' => 5, 'memory' => 3_000_000_000]]);
+$page = $openResizeForm()->set('data.memory', 3_000_000_001)->call('save');
+check('but cannot grow', [array_keys($page->errors()->toArray()), Server::query()->findOrFail($server->id)->memory], [['data.memory'], 3_000_000_000]);
+
+reset_state(['allowed_eggs' => $usableEggs]);
+$server = mark_installed(create_server('un1', $allowedEgg));
+$other = mark_installed(create_server('un2', $allowedEgg));
+$finite = mark_installed(create_server('un3', $allowedEgg, cpu: 50));
+Server::query()->whereKey([$server->id, $other->id])->update(['cpu' => 0]);
+$quotaWidget = function () use ($alice) {
+    as_user('alice');
+    Filament::setCurrentPanel(Filament::getPanel('app'));
+
+    return Livewire::actingAs($alice)->test(QuotaOverview::class);
+};
+$warning = trans('pelican-provisioner::strings.widget.unlimited_server');
+check('the widget names an unlimited server as the reason', substr_count($quotaWidget()->html(), $warning), 1);
+$page = $openResizeForm()->set('data.cpu', 151)->call('save');
+check('one of two unlimited servers cannot go over the quota', str_contains($page->errors()->toArray()['data.cpu'][0] ?? '', 'may not be greater than 150.'), true);
+$page = $openResizeForm()->set('data.cpu', 100)->call('save');
+check('but can be limited through the form', [$page->errors()->toArray(), Server::query()->findOrFail($server->id)->cpu], [[], 100]);
+check('a finite server cannot grow while another is unlimited', outcome(fn () => resize($finite, 51, 64, 64)), 'quota_exceeded');
+check('and nothing new can be created', outcome(fn () => create_server('un4', $allowedEgg)), 'quota_exceeded');
+check('the last unlimited server can be limited too', outcome(fn () => resize($other, 50, 64, 64)), 'allowed');
+check('and the widget shows the usual text again', substr_count($quotaWidget()->html(), $warning), 0);
 
 section('Pages render for their intended users');
 
@@ -515,31 +1585,191 @@ as_user('admin');
 Filament::setCurrentPanel(Filament::getPanel('admin'));
 check('admin quota list', outcome(fn () => Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->call('loadTable')), 'allowed');
 check('admin ban list', outcome(fn () => Livewire::actingAs($admin)->test(ManageQuotaBans::class)->call('loadTable')), 'allowed');
+$oldBan = QuotaBan::query()->create(['user_id' => $alice->id]);
+$oldBan->forceFill(['created_at' => '2026-01-15 20:00:00'])->save();
+$admin->forceFill(['timezone' => 'Asia/Tokyo'])->save();
+as_user('admin');
+check('the ban date is shown in the time zone of the admin', str_contains(Livewire::actingAs($admin)->test(ManageQuotaBans::class)->call('loadTable')->html(), 'Jan 16, 2026 05:00:00'), true);
+$admin->forceFill(['timezone' => 'UTC'])->save();
+$emptyText = fn (string $page, string $text, ?string $search): bool => str_contains(Livewire::actingAs($admin)->test($page)->call('loadTable')->set('tableSearch', $search)->html(), $text);
+check('a ban search without a match does not claim that nobody is banned', $emptyText(ManageQuotaBans::class, 'Nobody is banned', 'no-such-user'), false);
+check('a quota search without a match does not claim that there are no overrides', $emptyText(ManageResourceQuotas::class, 'No overrides yet', 'no-such-user'), false);
+$oldBan->delete();
+as_user('admin');
+check('an empty ban list still says that nobody is banned', $emptyText(ManageQuotaBans::class, 'Nobody is banned', null), true);
 check('quota section on the admin user page', outcome(fn () => Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class])), 'allowed');
+$loadedColumns = [];
+ResourceQuota::retrieved(function (ResourceQuota $quota) use (&$loadedColumns): void {
+    $loadedColumns[] = array_keys($quota->getAttributes());
+});
+app(QuotaAccess::class)->decision($alice->id, fresh: true);
+ResourceQuotaResource::getEloquentQuery()->firstOrFail();
+check('a quota is always read with all its columns, because a missing one would read as no restriction', array_map(fn (array $columns): array => array_values(array_diff(Schema::getColumnListing('provisioner_quotas'), $columns)), $loadedColumns), [[], []]);
+config()->set('pelican-provisioner', [...config('pelican-provisioner'), ...$default]);
+$userPage = Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $bob, 'pageClass' => EditUser::class]);
+check('the user page names the default with its units', str_contains($userPage->html(), '150% CPU, 1024 MiB memory, 4096 MiB disk.'), true);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => null]);
+$userPage = Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => EditUser::class]);
+check('the user page shows an empty server limit as no limit', str_contains($userPage->html(), 'No limit'), true);
+$manager = Role::query()->create(['name' => 'QuotaManager', 'guard_name' => 'web']);
+foreach (['viewList user', 'view user', 'viewList provisionerQuota', 'view provisionerQuota', 'create provisionerQuota', 'update provisionerQuota', 'delete provisionerQuota'] as $permission) {
+    $manager->givePermissionTo(Permission::findOrCreate($permission, 'web'));
+}
+$qadmin->syncRoles([$manager]);
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+$qadmin = as_user('qadmin');
+$opens = fn (string $pageClass, string $action): bool => Livewire::actingAs($qadmin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $alice, 'pageClass' => $pageClass])
+    ->mountTableAction($action, ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->instance()->mountedActions !== [];
+check('a quota manager can view but not edit an override on the read-only user page', [$opens(ViewUser::class, 'view'), $opens(ViewUser::class, 'edit')], [true, false]);
+check('and edits it on the page that can be edited', [$opens(EditUser::class, 'view'), $opens(EditUser::class, 'edit')], [false, true]);
+$qadmin->syncRoles([Role::query()->where('name', 'QuotaViewer')->firstOrFail()]);
+$manager->delete();
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('admin');
+ResourceQuota::query()->where('user_id', $alice->id)->update(['server_limit' => 0]);
+$userPage = fn (User $owner) => Livewire::actingAs($admin)->test(ResourceQuotaRelationManager::class, ['ownerRecord' => $owner, 'pageClass' => EditUser::class]);
+$editDialog = $userPage($alice)->mountTableAction('edit', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->getMountedActionModalHtml();
+check('the quota tab, its dialog and its empty table use the names of the Quotas page', [
+    ResourceQuotaRelationManager::getTitle($alice, EditUser::class),
+    str_contains($editDialog, 'Edit Quota'),
+    str_contains($userPage($bob)->html(), 'No Quotas'),
+], ['Quotas', true, true]);
+$dialog = ResourceQuotaResource::infolist(\Filament\Schemas\Schema::make(Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->instance()))
+    ->record(ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail());
+check('the quota dialog shows a server limit of 0 as no limit', str_contains($dialog->toHtml(), 'No limit'), true);
+$viewer = Role::query()->where('name', 'QuotaViewer')->firstOrFail();
+$viewer->givePermissionTo(Permission::findOrCreate('view provisionerQuota', 'web'));
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+$qadmin = as_user('qadmin');
+$accessShown = function (array $columns) use ($alice, $qadmin, $privateNode): array {
+    ResourceQuota::query()->where('user_id', $alice->id)->update([...$columns, 'node_mode' => 'overwrite', 'allowed_node_ids' => json_encode([$privateNode])]);
+    $html = Livewire::actingAs($qadmin)->test(ManageResourceQuotas::class)->call('loadTable')
+        ->mountTableAction('view', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->getMountedActionModalHtml();
+    preg_match('/Egg access (.+?) Node access (.+?\))/', (string) preg_replace('/(<[^>]*>|\s)+/', ' ', $html), $matches);
+
+    return [$matches[1] ?? null, $matches[2] ?? null, str_contains($html, 'Private Tagged')];
+};
+check('the view dialog tells the access rules apart and names no node', [
+    $accessShown(['egg_mode' => 'additive', 'allowed_egg_ids' => json_encode([$allowedEgg, $forbiddenEgg])]),
+    $accessShown(['egg_mode' => 'overwrite', 'allowed_egg_ids' => null, 'allow_all_eggs' => true]),
+    $accessShown(['egg_mode' => 'overwrite', 'allowed_egg_ids' => null, 'allow_all_eggs' => false]),
+    $accessShown(['egg_mode' => null]),
+], [
+    ['Add to the global list (2)', 'Replace the global list (1)', false],
+    ['All eggs', 'Replace the global list (1)', false],
+    ['Replace the global list (0)', 'Replace the global list (1)', false],
+    ['Use the global rules', 'Replace the global list (1)', false],
+]);
+ResourceQuota::query()->where('user_id', $alice->id)->update(['node_mode' => null, 'allowed_node_ids' => null]);
+$viewer->revokePermissionTo('view provisionerQuota');
+app(PermissionRegistrar::class)->forgetCachedPermissions();
+as_user('admin');
+ResourceQuota::query()->where('user_id', $alice->id)->update(['disk' => 0]);
+as_user('alice');
+$unlimited = create_server('unlimited', $allowedEgg);
+Server::query()->whereKey($unlimited->id)->update(['cpu' => 0, 'disk' => 0]);
+as_user('admin');
+$usageText = fn (): string => Livewire::actingAs($admin)->test(ManageResourceQuotas::class)->call('loadTable')
+    ->mountTableAction('edit', ResourceQuota::query()->where('user_id', $alice->id)->firstOrFail())->getMountedActionModalHtml();
+check('the quota dialog says that a server without a limit uses up a finite quota', str_contains($usageText(), 'A server without a limit uses up this quota: CPU.'), true);
+Server::query()->whereKey($unlimited->id)->update(['cpu' => 10]);
+app()->forgetScopedInstances();
+$text = $usageText();
+check('and says nothing when only an unlimited quota is affected', [str_contains($text, '10% CPU'), str_contains($text, 'A server without a limit')], [true, false]);
 
 section('Quota history for the owner');
 
-reset_state();
+reset_state($default);
 as_user('admin');
 $bobQuota = ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 100, 'memory' => 1024, 'disk' => 2048, 'server_limit' => 1]);
 $bobQuota->forceFill(['cpu' => 150])->save();
 $entries = User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->orderBy('id')->get();
 check('the owner sees an entry for the new and the changed quota', $entries->count(), 2);
+$figures = fn (?ActivityLog $entry, string $side): array => array_map(fn (string $field): mixed => $entry?->properties?->get($side.'_'.$field), ['cpu', 'memory', 'disk', 'servers']);
+check('the new quota is compared with the default it replaces', $figures($entries->first(), 'old'), ['150%', '1024 MiB', '4096 MiB', '2']);
 check('the change names the admin as actor', [$entries->last()?->actor_id, $entries->last()?->properties?->get('actor')], [$admin->id, 'admin']);
 check('with the old and new CPU', [(int) $entries->last()?->properties?->get('old_cpu'), (int) $entries->last()?->properties?->get('new_cpu')], [100, 150]);
-check('and a translated sentence', str_contains((string) $entries->last()?->getLabel(), 'changed the quota from'), true);
+check('and a translated sentence with units', $entries->last()?->getLabel(), '<b>admin</b> changed the quota from 100% CPU, 1024 MiB memory, 2048 MiB disk, server limit 1 to 150% CPU, 1024 MiB memory, 2048 MiB disk, server limit 1.');
 $bobQuota->delete();
 check('deleting the override adds its own entry', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_removed')->count(), 1);
+check('which names the default that applies again', $figures(User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_removed')->first(), 'new'), ['150%', '1024 MiB', '4096 MiB', '2']);
 check('and leaves the edit entries in place', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->count(), 2);
 $bansBefore = User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_ban')->count();
 $ban = QuotaBan::query()->create(['user_id' => $bob->id]);
 check('the owner sees the ban', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_ban')->count(), $bansBefore + 1);
 $ban->delete();
 check('and the unban', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota_unban')->count(), 1);
+$read = function (string $event, string $property): array {
+    $entry = ActivityLog::query()->where('event', $event)->latest('id')->firstOrFail();
+
+    return [$entry->properties->get($property), str_contains($entry->getLabel(), (string) $entry->properties->get($property)), $entry->isDirty()];
+};
+$bobQuota = ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 0, 'memory' => 1, 'disk' => 1, 'server_limit' => 1, 'egg_mode' => 'negative', 'allowed_egg_ids' => [$forbiddenEgg]]);
+check('an unlimited size reads as a word', $read('user:provisioner.quota', 'new_cpu'), ['unlimited', true, false]);
+check('access rules read as words too', $read('user:provisioner.quota_access', 'eggs'), ['Remove from the global list (1)', true, false]);
+ActivityLog::query()->create(['event' => 'user:provisioner.quota_access', 'ip' => '127.0.0.1', 'properties' => ['actor' => 'admin', 'eggs' => 'Rules of an older version', 'nodes' => 'Rules of an older version']]);
+check('an entry from an older version still shows its text', $read('user:provisioner.quota_access', 'eggs'), ['Rules of an older version', true, false]);
+$bobQuota->delete();
 auth()->forgetUser();
 ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 1, 'memory' => 1, 'disk' => 1, 'server_limit' => 1])->delete();
 check('a change without a signed-in user is credited to the system', User::query()->findOrFail($bob->id)->activity()->where('event', 'user:provisioner.quota')->latest('id')->first()?->properties?->get('actor'), 'system');
+
+$badges = fn (): array => [ResourceQuotaResource::getNavigationBadge(), QuotaBanResource::getNavigationBadge()];
+Cache::forget(ResourceQuota::COUNT_CACHE_KEY);
+Cache::forget(QuotaBan::COUNT_CACHE_KEY);
+$shown = [$badges()];
+$counted = [ResourceQuota::query()->create(['user_id' => $bob->id, 'cpu' => 1, 'memory' => 1, 'disk' => 1, 'server_limit' => 1]), QuotaBan::query()->create(['user_id' => $bob->id])];
+$shown[] = $badges();
+array_map(fn (ResourceQuota|QuotaBan $row): ?bool => $row->delete(), $counted);
+$shown[] = $badges();
+check('the menu counts follow a new and a deleted quota and ban at once', $shown, [['1', null], ['2', '1'], ['1', null]]);
 reset_state();
+
+section('Searching the quota list');
+
+reset_state();
+as_user('admin');
+config()->set('database.connections.search_check', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+$usernames = ['john_doe', 'johnxdoe', 'wow!%'];
+foreach ([null, 'search_check'] as $connection) {
+    if ($connection !== null) {
+        Schema::connection($connection)->create('users', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('username');
+            $table->string('email');
+        });
+        Schema::connection($connection)->create('provisioner_quotas', fn (Blueprint $table) => $table->unsignedInteger('user_id'));
+    }
+
+    foreach ($usernames as $index => $username) {
+        $userId = $connection === null
+            ? app(UserCreationService::class)->handle(['email' => "find_{$index}@integration.test", 'username' => $username, 'password' => Str::random(32)])->id
+            : DB::connection($connection)->table('users')->insertGetId(['username' => $username, 'email' => "find_{$index}@integration.test"]);
+        DB::connection($connection)->table('provisioner_quotas')->insert(['user_id' => $userId] + ($connection === null ? ['cpu' => 1, 'memory' => 1, 'disk' => 1] : []));
+    }
+
+    $found = function (string $search) use ($connection): array {
+        $quotas = ResourceQuota::on($connection);
+        AdminAudience::matchingUsers($quotas, $search);
+
+        return User::on($connection)->whereIn('id', $quotas->pluck('user_id'))->orderBy('id')->pluck('username')->all();
+    };
+    $database = DB::connection($connection)->getDriverName();
+    check("a name with an underscore is found literally on $database", $found('john_doe'), ['john_doe']);
+    check("an email with an underscore is found on $database", $found('find_1@'), ['johnxdoe']);
+    check("capital letters do not matter on $database", $found('John'), ['john_doe', 'johnxdoe']);
+    check("a search for the escape character works on $database", $found('wow!%'), ['wow!%']);
+    check("a lone wildcard matches nobody on $database", $found('%'), []);
+}
+as_user('qadmin');
+$quotas = ResourceQuota::query();
+AdminAudience::matchingUsers($quotas, 'find_1@');
+check('an administrator who cannot list users cannot search by email', $quotas->count(), 0);
+as_user('admin');
+foreach ($usernames as $username) {
+    User::query()->where('username', $username)->first()?->delete();
+}
+DB::purge('search_check');
 
 section('Audit trail');
 
@@ -548,13 +1778,32 @@ $server = mark_installed(create_server('audit', $allowedEgg));
 resize($server, 20, 128, 256);
 $latest = fn (string $event) => ActivityLog::query()->where('event', $event)->latest('id')->first();
 $resized = $latest('server:provisioner.resources');
-check('a resize records the old and new sizes', $resized?->properties?->only(['old_cpu', 'old_memory', 'old_disk', 'new_cpu', 'new_memory', 'new_disk'])->all(), [
+$stored = fn (): array => array_intersect_key((array) json_decode((string) DB::table('activity_logs')->where('id', $resized?->id)->value('properties'), true), array_flip(['old_cpu', 'old_memory', 'old_disk', 'new_cpu', 'new_memory', 'new_disk']));
+check('a resize records the old and new sizes', $stored(), [
     'old_cpu' => 10, 'old_memory' => 64, 'old_disk' => 64, 'new_cpu' => 20, 'new_memory' => 128, 'new_disk' => 256,
 ]);
 check('and who did it', $resized?->actor_id, $alice->id);
 check('a create records the egg', $latest('server:provisioner.create')?->properties?->get('egg_id'), $allowedEgg);
+$panelRequest = request();
+as_user('alice');
+$response = app(Kernel::class)->handle(Request::create("/api/client/servers/{$server->uuid}/activity", server: ['HTTP_ACCEPT' => 'application/json']));
+app()->instance('request', $panelRequest);
+$apiEntry = collect(json_decode((string) $response->getContent(), true)['data'] ?? [])->firstWhere('attributes.event', 'server:provisioner.resources');
+check('the client API returns the sizes as plain numbers', [$response->getStatusCode(), $apiEntry['attributes']['properties']['new_cpu'] ?? null, $apiEntry['attributes']['properties']['new_memory'] ?? null], [200, '20', '128']);
+as_user('alice');
 provisioner()->delete(Server::query()->findOrFail($server->id));
 check('a delete records the server', $latest('server:provisioner.delete')?->properties?->get('name'), 'audit');
+$labels = fn (): array => array_map(fn (string $event): ?string => $latest('server:provisioner.'.$event)?->getLabel(), ['create', 'resources', 'delete']);
+check('the activity page describes all three', $labels(), [
+    'Created the server with <b>10%</b> CPU, <b>64 MiB</b> memory, and <b>64 MiB</b> disk',
+    'Changed the resources from <b>10%</b> CPU, <b>64 MiB</b> memory, and <b>64 MiB</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>256 MiB</b> disk',
+    'Deleted the server <b>audit</b>',
+]);
+app()->setLocale('de');
+check('a panel in another language shows the English texts of the plugin', [$labels()[2], trans('pelican-provisioner::strings.no_limit')], ['Deleted the server <b>audit</b>', 'No limit']);
+app()->setLocale('en');
+DB::table('activity_logs')->where('id', $resized?->id)->update(['properties' => json_encode(['old_cpu' => 0, 'old_memory' => 0, 'old_disk' => 0, 'new_cpu' => 20, 'new_memory' => 128, 'new_disk' => 0])]);
+check('and shows 0 as unlimited', $labels()[1], 'Changed the resources from <b>unlimited</b> CPU, <b>unlimited</b> memory, and <b>unlimited</b> disk to <b>20%</b> CPU, <b>128 MiB</b> memory, and <b>unlimited</b> disk');
 reset_state(['allowed_eggs' => $usableEggs]);
 $server = mark_installed(create_server('audit2', $allowedEgg));
 as_user('bob');
@@ -562,6 +1811,7 @@ outcome(fn () => resize($server, 20, 64, 64));
 $logs = glob('/var/www/html/storage/logs/*.log') ?: [];
 usort($logs, fn (string $left, string $right): int => filemtime($right) <=> filemtime($left));
 $lastLog = (string) file_get_contents($logs[0] ?? '/dev/null');
+check('a create reaches the panel log', str_contains($lastLog, 'Created server "audit2" for alice'), true);
 check('a refused request reaches the panel log', str_contains($lastLog, 'Refused resize') && str_contains($lastLog, '"reason":"not_owner"'), true);
 
 section('Quota history only for real changes');
@@ -582,12 +1832,63 @@ check('the access entry names the actor and the new egg rule', [$accessEntry?->p
 check('and its label is translated', str_contains((string) $accessEntry?->getLabel(), 'changed which eggs and nodes'), true);
 $aliceQuota->forceFill(['cpu' => 300])->save();
 check('a limits change writes only a limits entry', [$history('user:provisioner.quota') - $limitsBefore, $history('user:provisioner.quota_access') - $accessBefore], [1, 1]);
+section('Delete dialog');
+
+reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
+$server = mark_installed(create_server('dd', $allowedEgg));
+// Confirming the dialog sends both calls in one request, because the dialog is inside the form.
+$confirmDelete = fn (): string => outcome(fn () => $openResizeForm()->set('data.memory', 128)->call('mountAction', 'delete_server')->update(calls: [
+    ['method' => 'callMountedAction', 'params' => [], 'path' => ''],
+    ['method' => 'save', 'params' => [], 'path' => ''],
+]));
+node_answers(500);
+check('a refused delete does not save the form', [$confirmDelete(), Server::query()->findOrFail($server->id)->memory], ['allowed', 64]);
+node_answers(204);
+$page = $openResizeForm()->set('data.memory', 128)->call('mountAction', 'delete_server');
+config()->set('pelican-provisioner.can_users_delete_servers', 'false');
+$page->update(calls: [
+    ['method' => 'callMountedAction', 'params' => [], 'path' => ''],
+    ['method' => 'save', 'params' => [], 'path' => ''],
+]);
+check('nor does a delete that was switched off while the dialog was open', Server::query()->findOrFail($server->id)->memory, 64);
+config()->set('pelican-provisioner.can_users_delete_servers', 'true');
+$listUrl = ListServers::getUrl(panel: 'app');
+$page = $openResizeForm()->call('mountAction', 'delete_server')->update(calls: [
+    ['method' => 'callMountedAction', 'params' => [], 'path' => ''],
+    ['method' => 'save', 'params' => [], 'path' => ''],
+]);
+check('a confirmed delete returns to the server list', [$page->effects['redirect'] ?? null, Server::query()->whereKey($server->id)->exists()], [$listUrl, false]);
+
+$accessEntries = function (array $before, array $after) use ($aliceQuota, $history): int {
+    $none = ['egg_mode' => null, 'node_mode' => null, 'allow_all_eggs' => false, 'allowed_egg_ids' => null, 'allowed_node_ids' => null];
+    $aliceQuota->forceFill([...$none, ...$before])->save();
+    $count = $history('user:provisioner.quota_access');
+    $aliceQuota->forceFill([...$none, ...$after])->save();
+
+    return $history('user:provisioner.quota_access') - $count;
+};
+check('clearing a leftover list or switch without effect writes no access entry', [
+    $accessEntries(['allowed_node_ids' => [1]], []),
+    $accessEntries(['allowed_egg_ids' => [1], 'allow_all_eggs' => true], []),
+    $accessEntries(['egg_mode' => 'overwrite', 'allow_all_eggs' => true, 'allowed_egg_ids' => [1]], ['egg_mode' => 'overwrite', 'allow_all_eggs' => true]),
+], [0, 0, 0]);
+check('a changed mode, list or switch in effect always writes one', [
+    $accessEntries([], ['node_mode' => 'additive']),
+    $accessEntries(['node_mode' => 'negative', 'allowed_node_ids' => [1]], ['node_mode' => 'negative', 'allowed_node_ids' => [2]]),
+    $accessEntries(['egg_mode' => 'overwrite', 'allowed_egg_ids' => [1]], ['egg_mode' => 'overwrite', 'allowed_egg_ids' => [1], 'allow_all_eggs' => true]),
+    $accessEntries(['node_mode' => 'overwrite', 'allowed_node_ids' => [1]], ['allowed_node_ids' => [1]]),
+], [1, 1, 1, 1]);
+$aliceQuota->forceFill(['server_limit' => null])->save();
+$limitsBefore = $history('user:provisioner.quota');
+$aliceQuota->forceFill(['server_limit' => 0])->save();
+$aliceQuota->forceFill(['server_limit' => null])->save();
+check('a server limit of 0 instead of none, or back, writes no entry', $history('user:provisioner.quota') - $limitsBefore, 0);
 reset_state();
 ResourceQuota::query()->where('user_id', $alice->id)->update(['egg_mode' => null, 'allowed_egg_ids' => null]);
 
 section('Cache lock on databases other than MySQL');
 
-$lock = new UserLock(DB::connection('sqlite'), app('cache'));
+$lock = new UserLock(new NamedLock(DB::connection('sqlite'), app('cache')));
 $passedThrough = false;
 try {
     $lock->run(987654, fn () => throw new QuotaViolationException(QuotaResource::Cpu));
@@ -606,6 +1907,30 @@ try {
 $held->release();
 check('a lock held by another request reports busy', $contended, 'busy');
 check('a free lock runs the callback', $lock->run(987656, fn (): string => 'ran'), 'ran');
+$takenAfterAMinute = $lock->run(987658, function (): bool {
+    Carbon::setTestNow(now()->addMinute());
+
+    return Cache::lock('pp_quota_987658', 1)->get();
+});
+Carbon::setTestNow();
+check('a create that takes a minute still holds it', $takenAfterAMinute, false);
+Cache::extend('unreachable', fn () => Cache::repository(new class extends ArrayStore
+{
+    public function lock($name, $seconds = 0, $owner = null)
+    {
+        return new class($this, $name, $seconds, $owner) extends ArrayLock
+        {
+            public function release()
+            {
+                throw new RuntimeException('The cache went away.');
+            }
+        };
+    }
+}));
+$defaultStore = config('cache.default');
+config()->set(['cache.stores.unreachable' => ['driver' => 'unreachable'], 'cache.default' => 'unreachable']);
+check('a lock that cannot be released does not undo the work', outcome(fn () => $lock->run(987657, fn (): string => 'ran')), 'allowed');
+config()->set('cache.default', $defaultStore);
 
 section('Installing over an older version');
 

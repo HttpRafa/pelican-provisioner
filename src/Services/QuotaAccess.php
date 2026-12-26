@@ -15,6 +15,7 @@ use PelicanProvisioner\Domain\QuotaViolationException;
 use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
+use PelicanProvisioner\Providers\PelicanProvisionerServiceProvider;
 
 final class QuotaAccess
 {
@@ -30,6 +31,10 @@ final class QuotaAccess
 
     public function decision(int $userId, bool $lock = false, bool $fresh = false): AccessDecision
     {
+        if (!PelicanProvisionerServiceProvider::isLoaded()) {
+            return AccessDecision::deny('plugin_disabled');
+        }
+
         if (!$fresh && !$lock && array_key_exists($userId, $this->decisions)) {
             return $this->decisions[$userId];
         }
@@ -88,13 +93,7 @@ final class QuotaAccess
             return false;
         }
 
-        $choice = $this->allowlist->eggs(
-            $settings->allowAllEggs,
-            $settings->allowedEggIds,
-            $grant->eggMode,
-            $grant->allowedEggIds,
-            $grant->allowAllEggs,
-        );
+        $choice = $this->allowlist->eggsFor($settings, $grant);
 
         if ($choice->allowAll) {
             return Egg::query()->whereNotIn('id', $choice->excludedIds)->exists();
@@ -113,9 +112,8 @@ final class QuotaAccess
 
     private function override(int $userId, bool $lock, bool $fresh): ?Grant
     {
-        $query = ResourceQuota::query()
-            ->where('user_id', $userId)
-            ->select(['id', 'user_id', 'cpu', 'memory', 'disk', 'server_limit', 'egg_mode', 'node_mode', 'allow_all_eggs', 'allowed_egg_ids', 'allowed_node_ids']);
+        // The whole row on purpose. A column missing from a list here would read as no restriction.
+        $query = ResourceQuota::query()->where('user_id', $userId);
         $this->readConsistently($query, $lock, $fresh);
 
         $quota = $query->first();

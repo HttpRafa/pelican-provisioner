@@ -27,6 +27,18 @@ function storedSettings(): array
     ];
 }
 
+/** What the config file makes of the tags when this value is in the environment. */
+function tagsReadBack(string $value): mixed
+{
+    $_SERVER['PROVISIONER_DEPLOYMENT_TAGS'] = $value;
+
+    try {
+        return (require dirname(__DIR__, 2).'/config/pelican-provisioner.php')['deployment_tags'];
+    } finally {
+        unset($_SERVER['PROVISIONER_DEPLOYMENT_TAGS']);
+    }
+}
+
 it('treats the string false as false', function () {
     $settings = sanitizer()->fromConfig([
         'database_limit' => '0',
@@ -48,6 +60,14 @@ it('treats the string false as false', function () {
         ->and($settings->allowedEggIds)->toBe([])
         ->and($settings->allowAllEggs)->toBeFalse();
 });
+
+it('reads a feature limit that does not fit every database as the largest that does', function (int|string $stored) {
+    $settings = sanitizer()->fromConfig(['database_limit' => $stored] + storedSettings());
+
+    expect($settings->createUsable)->toBeTrue()
+        ->and($settings->databaseLimit)->toBe(2_147_483_647)
+        ->and(sanitizer()->natural('4294967296'))->toBeNull();
+})->with([4_294_967_295, '4294967295']);
 
 it('accepts boolean values already cast by the environment loader', function () {
     $settings = sanitizer()->fromConfig([
@@ -104,6 +124,12 @@ it('lets an empty egg list repair a corrupt one, because it allows nothing', fun
         ->and($environment['PROVISIONER_ALLOW_ALL_EGGS'])->toBe('false');
 });
 
+it('repairs a corrupt subdomain limit while its field is hidden', function (mixed $stored, string $written) {
+    $form = ['deployment_tags' => ['nodes']] + storedSettings();
+
+    expect(sanitizer()->toEnvironment($form, false, ['subdomain_limit' => $stored])['PROVISIONER_SUBDOMAIN_LIMIT'])->toBe($written);
+})->with([['unlimited', '0'], ['-1', '0'], [null, '0'], ['3', '3']]);
+
 it('leaves creation on when no default quota is saved', function () {
     $settings = sanitizer()->fromConfig(storedSettings());
 
@@ -152,12 +178,80 @@ it('turns creation off when a stored setting is missing or corrupt', function (s
     'missing ports' => ['deployment_ports', null],
     'missing allow-all switch' => ['allow_all_eggs', null],
     'unreadable allow-all switch' => ['allow_all_eggs', 'maybe'],
+    'unreadable database limit' => ['database_limit', 'abc'],
+    'unreadable allocation limit' => ['allocation_limit', 'abc'],
+    'unreadable backup limit' => ['backup_limit', 'abc'],
+    'unreadable subdomain limit' => ['subdomain_limit', 'abc'],
+    'unreadable resize switch' => ['can_users_update_servers', 'maybe'],
+    'unreadable delete switch' => ['can_users_delete_servers', 'maybe'],
 ]);
+
+it('reads a switch that cannot be read as off, also for the settings form', function () {
+    $settings = sanitizer()->fromConfig(['can_users_update_servers' => 'maybe', 'can_users_delete_servers' => 'maybe', 'allow_all_eggs' => 'maybe'] + storedSettings());
+
+    expect([$settings->usersCanUpdate, $settings->usersCanDelete, $settings->allowAllEggs])->toBe([false, false, false]);
+});
+
+it('allows no egg, no deleting, and no default quota until an administrator saves them', function () {
+    $settings = sanitizer()->fromConfig(require dirname(__DIR__, 2).'/config/pelican-provisioner.php');
+
+    expect($settings)
+        ->createUsable->toBeTrue()
+        ->usersCanDelete->toBeFalse()
+        ->allowAllEggs->toBeFalse()
+        ->allowedEggIds->toBe([])
+        ->defaultQuota->toBeNull();
+});
 
 it('refuses tags the environment loader would expand', function () {
     expect(sanitizer()->tags('${SOME_VALUE}'))->toBeNull()
         ->and(sanitizer()->tags('$SOME_VALUE'))->toBeNull()
         ->and(sanitizer()->tags(['eu-west', 'EU (West) #2']))->toBe(['eu-west', 'EU (West) #2']);
+});
+
+it('refuses tags that would end the quotes in the environment file', function () {
+    expect(sanitizer()->tags(['a"b']))->toBeNull()
+        ->and(sanitizer()->tags(['a\\b']))->toBeNull();
+});
+
+it('counts the characters of a tag, not its bytes', function () {
+    expect(sanitizer()->tags([str_repeat('ü', 100)]))->toBe([str_repeat('ü', 100)])
+        ->and(sanitizer()->tags([str_repeat('ü', 101)]))->toBeNull();
+});
+
+it('refuses a tag list that env() would read back as something else', function (string $tags) {
+    expect(sanitizer()->tags(explode(',', $tags)))->toBeNull();
+})->with(['true', 'False', '(true)', '(false)', 'null', '(NULL)', 'empty', 'Empty', '(empty)', "'eu'", "''", "'eu','us'"]);
+
+it('accepts every other tag list, because env() only converts a complete value', function (string $tags) {
+    $stored = tagsReadBack($tags);
+
+    expect(sanitizer()->tags(explode(',', $tags)))->toBe(explode(',', $tags))
+        ->and(sanitizer()->tags($stored))->toBe(explode(',', $tags));
+})->with(['user_creatable_servers', 'true,eu', 'eu,empty', 'null,null', 'trueish', 'empty nodes', '(empty', "it's #1", "'", "'eu',us"]);
+
+it('turns creation off when the stored tags are a word env() converts', function (string $word) {
+    $stored = tagsReadBack($word);
+
+    expect(sanitizer()->fromConfig(['deployment_tags' => $stored] + storedSettings())->createUsable)->toBeFalse()
+        ->and(sanitizer()->listError('deployment_tags', [], ['deployment_tags' => $stored]))->toBe('repair');
+})->with(['true', 'false', 'null', 'empty', '(EMPTY)']);
+
+it('still reads an empty tag setting as every public node', function () {
+    $stored = tagsReadBack('');
+
+    expect(sanitizer()->fromConfig(['deployment_tags' => $stored] + storedSettings()))
+        ->createUsable->toBeTrue()
+        ->tags->toBe([]);
+});
+
+it('accepts far more eggs than tags or ports', function () {
+    $ids = range(1, SettingsSanitizer::EGG_LIMIT);
+
+    expect(sanitizer()->eggs($ids))->toBe($ids)
+        ->and(sanitizer()->eggs(implode(',', $ids)))->toBe($ids)
+        ->and(sanitizer()->eggs([...$ids, SettingsSanitizer::EGG_LIMIT + 1]))->toBeNull()
+        ->and(sanitizer()->tags(array_map(strval(...), range(1, 101))))->toBeNull();
 });
 
 it('writes only safe environment values', function () {
@@ -199,7 +293,9 @@ it('fails closed when a port range would be ignored or too large', function () {
         ->and(sanitizer()->validPort('1024-2023'))->toBeTrue()
         ->and(sanitizer()->validPort('1024-2024'))->toBeFalse()
         ->and(sanitizer()->validPort('2000-1000'))->toBeFalse()
-        ->and(sanitizer()->validPort('0'))->toBeFalse();
+        ->and(sanitizer()->validPort('0'))->toBeFalse()
+        ->and(sanitizer()->validPort('65535'))->toBeTrue()
+        ->and(sanitizer()->validPort('65536'))->toBeFalse();
 });
 
 it('stores the default under names 0.3.0 never wrote, so an upgrade does not open self-service', function () {

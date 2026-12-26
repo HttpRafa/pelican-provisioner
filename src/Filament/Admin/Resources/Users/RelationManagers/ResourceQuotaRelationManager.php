@@ -10,16 +10,15 @@ use Filament\Actions\CreateAction;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
-use Filament\Forms\Components\TextInput;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Model;
-use PelicanProvisioner\Domain\ResourceAmounts;
 use PelicanProvisioner\Filament\Admin\Resources\ResourceQuotas\ResourceQuotaResource;
 use PelicanProvisioner\Models\QuotaBan;
 use PelicanProvisioner\Models\ResourceQuota;
+use PelicanProvisioner\Services\MemoryUnit;
 use PelicanProvisioner\Services\SettingsRepository;
 use PelicanProvisioner\Services\UsageQuery;
 
@@ -36,31 +35,18 @@ class ResourceQuotaRelationManager extends RelationManager
         return ResourceQuotaResource::canViewAny();
     }
 
+    public static function getTitle(Model $ownerRecord, string $pageClass): string
+    {
+        return trans_choice('pelican-provisioner::strings.user_resource_limits', 2);
+    }
+
     public function table(Table $table): Table
     {
-        $suffix = config('panel.use_binary_prefix') ? ' MiB' : ' MB';
-
         return $table
-            ->heading(trans_choice('pelican-provisioner::strings.user_resource_limits', 2))
+            ->modelLabel(trans_choice('pelican-provisioner::strings.user_resource_limits', 1))
+            ->pluralModelLabel(trans_choice('pelican-provisioner::strings.user_resource_limits', 2))
             ->columns([
-                TextColumn::make('cpu')
-                    ->label(trans('pelican-provisioner::strings.cpu'))
-                    ->badge()
-                    ->formatStateUsing(fn (int $state): string => $state > 0 ? $state.'%' : trans('pelican-provisioner::strings.unlimited')),
-                TextColumn::make('memory')
-                    ->label(trans('pelican-provisioner::strings.memory'))
-                    ->badge()
-                    ->formatStateUsing(fn (int $state): string => $state > 0 ? $state.$suffix : trans('pelican-provisioner::strings.unlimited')),
-                TextColumn::make('disk')
-                    ->label(trans('pelican-provisioner::strings.disk'))
-                    ->badge()
-                    ->formatStateUsing(fn (int $state): string => $state > 0 ? $state.$suffix : trans('pelican-provisioner::strings.unlimited')),
-                TextColumn::make('server_limit')
-                    ->label(trans('pelican-provisioner::strings.server_limit'))
-                    ->badge()
-                    ->formatStateUsing(fn (?int $state): string => $state === null || $state === 0
-                        ? trans('pelican-provisioner::strings.no_limit')
-                        : (string) $state),
+                ...ResourceQuotaResource::limitColumns(),
                 TextColumn::make('servers_used')
                     ->label(trans('pelican-provisioner::strings.servers'))
                     ->state(function (ResourceQuota $record): int {
@@ -69,7 +55,7 @@ class ResourceQuotaRelationManager extends RelationManager
             ])
             ->recordActions([
                 ViewAction::make()
-                    ->hidden(fn (ResourceQuota $record): bool => static::getEditAuthorizationResponse($record)->allowed()),
+                    ->hidden(fn (ResourceQuota $record): bool => !$this->isReadOnly() && static::getEditAuthorizationResponse($record)->allowed()),
                 EditAction::make(),
                 DeleteAction::make()
                     ->modalDescription(trans('pelican-provisioner::strings.admin.delete_override')),
@@ -90,41 +76,7 @@ class ResourceQuotaRelationManager extends RelationManager
     public function form(Schema $schema): Schema
     {
         return $schema->components([
-            TextInput::make('cpu')
-                ->label(trans('pelican-provisioner::strings.cpu'))
-                ->helperText(trans('pelican-provisioner::strings.hint_unlimited'))
-                ->required()
-                ->integer()
-                ->minValue(0)
-                ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
-                ->rules([ResourceQuotaResource::amountRule()])
-                ->suffix('%'),
-            TextInput::make('memory')
-                ->label(trans('pelican-provisioner::strings.memory'))
-                ->helperText(trans('pelican-provisioner::strings.hint_unlimited'))
-                ->required()
-                ->integer()
-                ->minValue(0)
-                ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
-                ->rules([ResourceQuotaResource::amountRule()])
-                ->suffix(config('panel.use_binary_prefix') ? 'MiB' : 'MB'),
-            TextInput::make('disk')
-                ->label(trans('pelican-provisioner::strings.disk'))
-                ->helperText(trans('pelican-provisioner::strings.hint_unlimited'))
-                ->required()
-                ->integer()
-                ->minValue(0)
-                ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
-                ->rules([ResourceQuotaResource::amountRule()])
-                ->suffix(config('panel.use_binary_prefix') ? 'MiB' : 'MB'),
-            TextInput::make('server_limit')
-                ->label(trans('pelican-provisioner::strings.server_limit'))
-                ->helperText(trans('pelican-provisioner::strings.hint_server_limit'))
-                ->required()
-                ->integer()
-                ->minValue(0)
-                ->maxValue(ResourceAmounts::ABSOLUTE_MAX)
-                ->rules([ResourceQuotaResource::amountRule()]),
+            ...ResourceQuotaResource::limitFields(),
             ...ResourceQuotaResource::allowlistFields(),
         ]);
     }
@@ -132,7 +84,7 @@ class ResourceQuotaRelationManager extends RelationManager
     private function banAction(): Action
     {
         return Action::make('ban')
-            ->label(trans('pelican-provisioner::strings.admin.ban'))
+            ->label(trans('pelican-provisioner::strings.admin.ban_user'))
             ->icon('tabler-ban')
             ->color('danger')
             ->visible(fn (): bool => $this->ban() === null && $this->canManageOwner('create', QuotaBan::class))
@@ -145,7 +97,8 @@ class ResourceQuotaRelationManager extends RelationManager
                     return;
                 }
 
-                QuotaBan::query()->create(['user_id' => $owner->id]);
+                // Another administrator may have banned the user while this dialog was open.
+                QuotaBan::query()->createOrFirst(['user_id' => $owner->id]);
             });
     }
 
@@ -182,10 +135,12 @@ class ResourceQuotaRelationManager extends RelationManager
             return trans('pelican-provisioner::strings.admin.empty_user');
         }
 
+        $suffix = ' '.MemoryUnit::name();
+
         return trans('pelican-provisioner::strings.admin.using_default', [
             'cpu' => $default->cpu,
-            'memory' => $default->memory,
-            'disk' => $default->disk,
+            'memory' => $default->memory.$suffix,
+            'disk' => $default->disk.$suffix,
             'servers' => $default->serverCap() ?? trans('pelican-provisioner::strings.no_limit'),
         ]);
     }
