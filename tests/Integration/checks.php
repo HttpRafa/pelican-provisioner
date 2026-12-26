@@ -23,6 +23,7 @@ use App\Models\ServerTransfer;
 use App\Models\Subuser;
 use App\Models\User;
 use App\Services\Databases\DatabaseManagementService;
+use App\Services\Servers\ServerDeletionService;
 use App\Services\Users\UserCreationService;
 use Dotenv\Dotenv;
 use Filament\Actions\Testing\TestAction;
@@ -780,6 +781,10 @@ check('and the log names the connection error without the address', [str_contain
 node_answers(404);
 check('a 404 on delete means the node has nothing left', outcome(fn () => provisioner()->delete(Server::query()->findOrFail($server->id))), 'allowed');
 check('and removes the panel row', Server::query()->whereKey($server->id)->exists(), false);
+node_answers(204);
+$server = create_server('z2', $allowedEgg);
+node_answers(500);
+check('a delete by the panel itself still goes on after an error of the node', [outcome(fn () => app(ServerDeletionService::class)->handle($server)), Server::query()->whereKey($server->id)->exists()], ['allowed', false]);
 
 reset_state(['allowed_eggs' => $usableEggs, 'can_users_delete_servers' => 'true']);
 $server = mark_installed(create_server('resized', $allowedEgg));
