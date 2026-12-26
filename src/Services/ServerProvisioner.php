@@ -19,6 +19,7 @@ use App\Services\Deployment\AllocationSelectionService;
 use App\Services\Servers\ServerCreationService;
 use App\Services\Servers\ServerDeletionService;
 use App\Services\Servers\VariableValidatorService;
+use Illuminate\Database\ConcurrencyErrorDetector;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
@@ -90,7 +91,7 @@ final class ServerProvisioner
         try {
             $this->hitRateLimit($actor, 'create', self::CREATE_ATTEMPTS);
 
-            return $this->lock->run((int) $actor->id, fn (): Server => $this->createWhileLocked(
+            return $this->exclusively($actor, fn (): Server => $this->createWhileLocked(
                 $actor,
                 $name,
                 $eggId,
@@ -103,7 +104,7 @@ final class ServerProvisioner
         } catch (ProvisioningException|HttpException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
-            report($exception);
+            $this->report($exception);
 
             throw new ProvisioningException(ProvisioningFailure::Unknown);
         }
@@ -123,7 +124,12 @@ final class ServerProvisioner
         try {
             $this->hitRateLimit($actor, 'change', self::CHANGE_ATTEMPTS);
 
-            $before = $this->lock->run((int) $actor->id, fn (): ResourceAmounts => $this->placement->run(fn (): ResourceAmounts => DB::transaction(function () use ($server, $cpu, $memory, $disk): ResourceAmounts {
+            $before = $this->exclusively($actor, fn (): ResourceAmounts => $this->placement->run(fn (): ResourceAmounts => DB::transaction(function () use ($server, $cpu, $memory, $disk): ResourceAmounts {
+                // SQLite only waits for another writer when the transaction starts with a write. After a read it refuses the first write at once. On PostgreSQL this write could deadlock with a build change in the admin area.
+                if (DB::getDriverName() === 'sqlite') {
+                    Server::query()->whereKey($server->id)->touch();
+                }
+
                 /** @var Server|null $locked */
                 $locked = Server::query()->whereKey($server->id)->lockForUpdate()->first();
 
@@ -165,7 +171,7 @@ final class ServerProvisioner
         } catch (ProvisioningException|HttpException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
-            report($exception);
+            $this->report($exception);
 
             throw new ProvisioningException(ProvisioningFailure::Unknown);
         }
@@ -183,19 +189,22 @@ final class ServerProvisioner
 
         try {
             app(DaemonServerRepository::class)->setServer($server)->sync();
-        } catch (ConnectionException|RequestException $exception) {
+        } catch (Throwable $exception) {
             // Not the exception's message, which can quote the node's address or its answer.
             $reason = $exception instanceof RequestException
                 ? 'HTTP '.$exception->response->status()
                 : class_basename($exception);
 
-            Log::warning(ProvisionerLog::syncFailed((string) $server->name, (string) $actor->username, $reason), [
+            $this->log('warning', ProvisionerLog::syncFailed((string) $server->name, (string) $actor->username, $reason), [
                 'server_id' => $server->id,
                 'user_id' => $actor->id,
                 'reason' => $reason,
             ]);
 
-            throw $exception;
+            // The size is saved, so the page has to show the same warning for every error, such as a node token that cannot be decrypted.
+            throw $exception instanceof ConnectionException || $exception instanceof RequestException
+                ? $exception
+                : new ConnectionException($exception->getMessage(), 0, $exception);
         }
     }
 
@@ -231,7 +240,7 @@ final class ServerProvisioner
         try {
             $this->hitRateLimit($actor, 'change', self::CHANGE_ATTEMPTS);
 
-            $this->lock->run((int) $actor->id, function () use ($server, $actor): void {
+            $this->exclusively($actor, function () use ($server, $actor): void {
                 $locked = Server::query()->whereKey($server->id)->first();
 
                 if (!$locked instanceof Server) {
@@ -250,18 +259,26 @@ final class ServerProvisioner
                     $this->deny($actor, $locked, 'delete', $decision->reason ?? 'no_quota');
                 }
 
-                $this->deletion->handle($locked);
+                $this->deleteServer((int) $locked->id, force: false);
                 $this->usage->forget((int) $actor->id);
             });
         } catch (ProvisioningException|HttpException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
-            report($exception);
+            $this->report($exception);
 
             throw new ProvisioningException(ProvisioningFailure::Unknown);
         }
 
         $this->audit($server, ServerHistory::DELETE_EVENT, $properties);
+    }
+
+    /**
+     * Runs one change of this user at a time. All of it reads from the write connection, including the panel's own queries for nodes and ports, because a replica can be behind. The locks need that too, because the database only releases one on the connection that took it.
+     */
+    private function exclusively(User $actor, callable $callback): mixed
+    {
+        return DB::connection()->usingWritePdo(fn (): mixed => $this->lock->run((int) $actor->id, $callback));
     }
 
     private function createWhileLocked(User $actor, mixed $name, mixed $eggId, mixed $cpu, mixed $memory, mixed $disk, mixed $variables, mixed $nodeId): Server
@@ -345,7 +362,7 @@ final class ServerProvisioner
 
         // An administrator or the API can take the port without this lock. The panel then saves the server without it, and its owner would see an address that belongs to someone else.
         if (!Allocation::query()->whereKey($allocationId)->where('server_id', $server->id)->exists()) {
-            $this->deletion->withForce()->handle($server);
+            $this->deleteServer((int) $server->id, force: true);
 
             throw new ProvisioningException(ProvisioningFailure::Busy);
         }
@@ -353,7 +370,7 @@ final class ServerProvisioner
         $latest = $this->access->decision((int) $actor->id, fresh: true);
 
         if (!$latest->allowed() || !$latest->grant instanceof Grant) {
-            $this->deletion->withForce()->handle($server);
+            $this->deleteServer((int) $server->id, force: true);
 
             throw new ProvisioningException(ProvisioningFailure::Forbidden);
         }
@@ -361,7 +378,7 @@ final class ServerProvisioner
         try {
             $this->policy->assertWithin($latest->grant->quota, $this->usage->fresh((int) $actor->id));
         } catch (QuotaViolationException) {
-            $this->deletion->withForce()->handle($server);
+            $this->deleteServer((int) $server->id, force: true);
 
             throw new ProvisioningException(ProvisioningFailure::Quota);
         }
@@ -374,7 +391,7 @@ final class ServerProvisioner
             'disk' => $requested->disk,
         ]);
 
-        Log::info(ProvisionerLog::created(
+        $this->log('info', ProvisionerLog::created(
             (string) $server->name,
             (string) $actor->username,
             (string) ($egg->name ?? ''),
@@ -397,8 +414,6 @@ final class ServerProvisioner
     /** @param array<string, string> $environment */
     private function placeServer(User $actor, string $serverName, Egg $egg, Allocation $allocation, ResourceAmounts $requested, array $environment, DeploymentSettings $settings): Server
     {
-        $lastServerId = (int) Server::query()->max('id');
-
         try {
             return $this->creation->handle([
                 'name' => $serverName,
@@ -427,10 +442,13 @@ final class ServerProvisioner
             throw new ProvisioningException(ProvisioningFailure::Variables, $this->validationDetail($exception));
         } catch (ModelNotFoundException) {
             throw new ProvisioningException(ProvisioningFailure::EggNotAllowed);
-        } catch (ConnectionException|RequestException $exception) {
-            $this->removeUnfinishedServer((int) $actor->id, (int) $allocation->id, $lastServerId);
+        } catch (Throwable $exception) {
+            $this->report($exception);
 
-            report($exception);
+            // The panel only cleans up after some errors, and its cleanup can fail too. The server would stay "installing", count against the quota, and be out of its owner's reach.
+            if ($this->placement->savedServerId !== null) {
+                $this->deleteServer($this->placement->savedServerId, force: true);
+            }
 
             // The panel also uses a connection exception for an answer with the wrong node token, which is no silent node.
             throw new ProvisioningException($exception instanceof ConnectionException && $exception->getPrevious() instanceof NetworkExceptionInterface
@@ -466,18 +484,39 @@ final class ServerProvisioner
     }
 
     /**
-     * The panel only cleans up after a ConnectionException. An HTTP error from the node would leave a row that stays "installing", counts against the quota, and cannot be opened by its owner. Newer panels remove it themselves. An older server of the same user can still name this port after losing it to a parallel create, so only a row added since $lastServerId is deleted.
+     * The panel's deletion reads before it writes in its transaction, so SQLite fails at once when another connection is writing. The write before a repeat waits for that connection. The server is read again each time, because the models of a failed attempt no longer match the rows after the rollback.
      */
-    private function removeUnfinishedServer(int $ownerId, int $allocationId, int $lastServerId): void
+    private function deleteServer(int $serverId, bool $force): void
     {
-        $server = Server::query()
-            ->where('owner_id', $ownerId)
-            ->where('allocation_id', $allocationId)
-            ->where('id', '>', $lastServerId)
-            ->first();
+        retry(5, function (int $attempt) use ($serverId, $force): void {
+            // Laravel has no connection after it lost one in a transaction.
+            DB::connection()->reconnectIfMissingConnection();
 
-        if ($server instanceof Server) {
-            $this->deletion->withForce()->handle($server);
+            // When SQLite refuses a commit, Laravel leaves the transaction open. The server would look deleted in there, although nothing is saved.
+            if (DB::transactionLevel() === 0 && DB::getPdo()->inTransaction()) {
+                DB::getPdo()->rollBack();
+            }
+
+            if ($attempt > 1) {
+                Server::query()->whereKey($serverId)->touch();
+            }
+
+            $server = Server::query()->find($serverId);
+
+            if ($server instanceof Server) {
+                // The service is used for every deletion of this request and remembers the flag.
+                $this->deletion->withForce($force)->handle($server);
+            }
+        }, 100, fn (Throwable $exception): bool => (new ConcurrencyErrorDetector())->causedByConcurrencyError($exception));
+
+        // A forced deletion removes the server from the panel even when the node did not delete it.
+        $left = $this->placement->serverOnNode;
+
+        if ($left?->id === $serverId) {
+            $this->log('warning', ProvisionerLog::leftOnNode((string) $left->uuid, (string) $left->node->name, (string) $left->allocation?->port), [
+                'server_uuid' => $left->uuid,
+                'node_id' => $left->node_id,
+            ]);
         }
     }
 
@@ -520,7 +559,7 @@ final class ServerProvisioner
                 'subdomain_limit' => $settings->subdomainLimit,
             ])->save();
         } catch (Throwable $exception) {
-            report($exception);
+            $this->report($exception);
         }
     }
 
@@ -592,12 +631,28 @@ final class ServerProvisioner
 
     private function logDenied(User $actor, ?Server $server, string $action, string $reason): void
     {
-        Log::warning(ProvisionerLog::denied((string) $actor->username, $action, $reason, $server === null ? null : (string) $server->name), [
+        $this->log('warning', ProvisionerLog::denied((string) $actor->username, $action, $reason, $server === null ? null : (string) $server->name), [
             'user_id' => $actor->id,
             'server_id' => $server?->id,
             'action' => $action,
             'reason' => $reason,
         ]);
+    }
+
+    /** A log that cannot be written must not stop the cleanup or hide the message for the user. */
+    private function report(Throwable $exception): void
+    {
+        rescue(fn () => report($exception), report: false);
+    }
+
+    /**
+     * A log that cannot be written must not turn a finished create into an error, or a refusal into a different one.
+     *
+     * @param  array<string, mixed>  $context
+     */
+    private function log(string $level, string $message, array $context): void
+    {
+        rescue(fn () => Log::log($level, $message, $context), report: false);
     }
 
     private function hitRateLimit(User $actor, string $action, int $attempts): void
@@ -628,7 +683,7 @@ final class ServerProvisioner
                 array_keys($exception->errors()),
             );
 
-            Log::warning(ProvisionerLog::fixedVariablesInvalid((string) $actor->username, (string) $egg->name, $variables), [
+            $this->log('warning', ProvisionerLog::fixedVariablesInvalid((string) $actor->username, (string) $egg->name, $variables), [
                 'user_id' => $actor->id,
                 'egg_id' => $egg->id,
                 'variables' => $variables,
@@ -670,7 +725,7 @@ final class ServerProvisioner
         try {
             Activity::event($event)->subject($server)->property($properties)->log();
         } catch (Throwable $exception) {
-            report($exception);
+            $this->report($exception);
         }
     }
 }
