@@ -900,6 +900,11 @@ foreach (['pp_placement', 'pp_quota_'.$alice->id] as $name) {
 }
 check('locks of others on the same database server do not get in the way', outcome(fn () => create_server('pl7', $allowedEgg)), 'allowed');
 DB::purge('neighbor');
+$appKey = config('app.key');
+$ownName = NamedLock::databaseName('pp_placement');
+config()->set('app.key', 'of another panel');
+check('and another panel there uses other names', NamedLock::databaseName('pp_placement') !== $ownName, true);
+config()->set('app.key', $appKey);
 
 reset_state(['allowed_eggs' => $usableEggs]);
 $existing = create_server('pl3', $allowedEgg);
